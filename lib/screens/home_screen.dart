@@ -170,11 +170,33 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openMapper() async {
     final venue = _venue;
     if (venue == null) return;
+    final levels = <int>{...venue.floors, _mapFloor,
+      for (var f = -3; f <= 10; f++) if (f != 0) f,
+    }.where((f) => f != 0).toList()..sort();
+    var selectedFloor = _mapFloor == 0 ? 1 : _mapFloor;
+    final startFloor = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
+        title: const Text('Where does this recording start?'),
+        content: DropdownButton<int>(
+          isExpanded: true, value: selectedFloor,
+          items: [for (final floor in levels) DropdownMenuItem(
+            value: floor, child: Text(floor < 0 ? 'Basement ${floor.abs()}' : 'Floor $floor'),
+          )],
+          onChanged: (floor) { if (floor != null) update(() => selectedFloor = floor); },
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, selectedFloor), child: const Text('Open mapper')),
+        ],
+      )),
+    );
+    if (!mounted || startFloor == null) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => Continuous3DMappingScreen(
           venue: venue,
-          startFloor: _mapFloor,
+          startFloor: startFloor,
         ),
       ),
     );
@@ -758,14 +780,14 @@ class _HomeScreenState extends State<HomeScreen> {
           child: FilledButton.icon(
             onPressed: _openMapper,
             icon: const Icon(Icons.view_in_ar_rounded),
-            label: const Text('V11 • OPEN CAMPUS 3D MAPPER'),
+            label: const Text('OPEN CAMPUS 3D MAPPER'),
           ),
         ),
         const SizedBox(height: 6),
         Text(
           _is3DGraph
               ? 'ACTIVE 3D CAMPUS MAP: recorded rooms, QR landmarks and '
-                  'stairs are connected. AR alignment after restart is not yet verified.'
+                  'stairs are connected. Offline visual alignment must be confirmed at each start.'
               : 'One mapper for corridors, stairs, rooms, QR landmarks '
                   'and relative orientation. Publish the finished route '
                   'from Saved Mappings to make it the active venue.',
