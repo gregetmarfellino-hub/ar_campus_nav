@@ -8,6 +8,7 @@ import '../services/loop_closure_diagnostics.dart';
 import '../services/venue_override_storage.dart';
 import '../services/venue_3d_graph_service.dart';
 import '../widgets/mapping_session_map.dart';
+import 'recording_editor_3d_screen.dart';
 
 class MappingReviewScreen extends StatefulWidget {
   const MappingReviewScreen({
@@ -46,6 +47,19 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     });
   }
 
+  Future<void> _editRecording() async {
+    final edited = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: (_) => RecordingEditor3DScreen(
+        session: widget.session, venue: widget.currentVenue,
+      )),
+    );
+    if (!mounted || edited != true) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Edited copy saved. Open the newest recording to publish it.'),
+    ));
+    Navigator.of(context).pop(true);
+  }
+
   Future<void> _publishContinuous3D() async {
     final session = widget.session;
     if (!session.isContinuous3D || session.isDraft3D || _busy) return;
@@ -62,8 +76,8 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
               'stairs, height, and QR location IDs. Your original recordings '
               'remain saved. A backup of the current venue is created first. '
               'Other independent ARCore sessions cannot be merged without '
-              'verified physical alignment. QR labels identify a location '
-              'but do not yet relocalize an ARCore camera.',
+              'verified physical alignment. Saved visual checkpoints can '
+              'restore the camera pose when the real scene matches.',
             ),
             actions: [
               TextButton(
@@ -280,6 +294,22 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
+          if (session.isContinuous3D && !session.isDraft3D) ...[
+            FilledButton.icon(
+              onPressed: _busy || _loading || alreadyApplied ? null : _publishContinuous3D,
+              icon: const Icon(Icons.account_tree_rounded),
+              label: Text(alreadyApplied ? 'ACTIVE MAP' : 'PUBLISH 3D CAMPUS GRAPH'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy || _loading || session.points.length < 2 ||
+                  session.effectiveSegmentStarts.length != 1 ? null : _editRecording,
+              icon: const Icon(Icons.edit_road_rounded),
+              label: const Text('EDIT 3D RECORDING'),
+            ),
+            const Text('Edits create a new recording. Publishing replaces the '
+                'active graph with that recording; it does not merge independent sessions.'),
+            const SizedBox(height: 12),
+          ],
           MappingSessionMap(session: session),
           const SizedBox(height: 16),
           Row(
@@ -471,7 +501,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(15),
                 child: Text(
-                  ('V11 UNIFIED 3D CAMPUS ROUTE — '
+                  ('UNIFIED 3D CAMPUS ROUTE — '
                   '${trace!.pathMeters.toStringAsFixed(1)} m XYZ path, '
                   '${trace.netHeightMeters.toStringAsFixed(1)} m net height, '
                   '${trace.ascentMeters.toStringAsFixed(1)} m total ascent.\n\n') +
@@ -481,10 +511,10 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
                           'cannot replace the active campus graph.'
                       : 'Publish this continuous route as the active '
                           '3D campus venue. It keeps actual XYZ heights, '
-                          'room labels, stair links and printed QR IDs. '
+                          'room labels, stair links and visual checkpoints. '
                           'The existing venue is backed up. '
-                          'QR scanning alone does not relocalize a new '
-                          'ARCore camera; alignment is not yet verified.'),
+                          'A saved offline scene can restore camera alignment; '
+                          'physical accuracy still requires testing.'),
                 ),
               ),
             ),

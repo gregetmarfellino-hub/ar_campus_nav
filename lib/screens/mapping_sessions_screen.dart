@@ -139,7 +139,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(
-          'Project $name created. Return Home and start the V11 mapper.',
+          'Project $name created. Return Home and open the campus mapper.',
         )),
       );
     } catch (error) {
@@ -625,7 +625,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
                                 children: [
                                   Text(
                                     is3D
-                                        ? 'V11 measured 3D venue active'
+                                        ? 'Measured 3D venue active'
                                         : isRecorded
                                             ? 'Recorded venue active'
                                             : 'Bundled sample active',
@@ -713,9 +713,9 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
                         )
                       else
                         const Text(
-                          'Full XYZ height is preserved. Editing with the '
-                          'old flat waypoint tool is disabled to protect '
-                          'the new 3D venue.',
+                          'Open a finished 3D recording below, then choose EDIT 3D '
+                          'RECORDING to rename, add, remove or trim locations. '
+                          'The active map stays unchanged until publishing.',
                           style: TextStyle(color: Colors.white60, fontSize: 12),
                         ),
                       if (_hasGraphBackup) ...[
@@ -768,7 +768,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
                                 session.isDraft3D
                                     ? '3D SAFETY DRAFT · ${session.totalDistanceMeters.toStringAsFixed(1)} m'
                                     : session.isContinuous3D
-                                        ? 'UNIFIED 3D ROUTE · ${session.totalDistanceMeters.toStringAsFixed(1)} m'
+                                        ? '${session.id.startsWith('edited_') ? 'EDITED 3D COPY' : 'UNIFIED 3D ROUTE'} · ${session.totalDistanceMeters.toStringAsFixed(1)} m'
                                     : 'Floor ${session.floor} · ${session.totalDistanceMeters.toStringAsFixed(1)} m',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w800,
@@ -777,6 +777,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
                               subtitle: Text(
                                 '${session.isDraft3D ? 'Auto-saved partial XYZ • not a finished route' : session.isContinuous3D ? 'Live XYZ + height' : session.isSpatial ? 'ARCore spatial' : 'Legacy step'} · '
                                 '${_markerSummary(session)}\n'
+                                '${_document?.appliedSessionIds.contains(session.id) == true ? 'ACTIVE MAP · ' : ''}'
                                 '${_dateLabel(session.createdAt)} · '
                                 'Start: ${session.startAnchorLabel ?? 'No anchor'}',
                               ),

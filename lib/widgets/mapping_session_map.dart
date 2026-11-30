@@ -9,10 +9,12 @@ class MappingSessionMap extends StatelessWidget {
     super.key,
     required this.session,
     this.height = 320,
+    this.selectedPointIndex,
   });
 
   final MappingSession session;
   final double height;
+  final int? selectedPointIndex;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +27,7 @@ class MappingSessionMap extends StatelessWidget {
         border: Border.all(color: const Color(0x223B82F6)),
       ),
       child: CustomPaint(
-        painter: _MappingSessionPainter(session),
+        painter: _MappingSessionPainter(session, selectedPointIndex),
         child: const SizedBox.expand(),
       ),
     );
@@ -33,9 +35,10 @@ class MappingSessionMap extends StatelessWidget {
 }
 
 class _MappingSessionPainter extends CustomPainter {
-  const _MappingSessionPainter(this.session);
+  const _MappingSessionPainter(this.session, this.selectedPointIndex);
 
   final MappingSession session;
+  final int? selectedPointIndex;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -131,10 +134,18 @@ class _MappingSessionPainter extends CustomPainter {
       };
       canvas.drawCircle(p, 8, Paint()..color = color);
     }
+    final index = selectedPointIndex;
+    if (index != null && index >= 0 && index < points.length) {
+      final p = points[index];
+      canvas.drawCircle(project(p.xMeters, p.yMeters), 13,
+          Paint()..color = const Color(0xFFFFD166)
+            ..style = PaintingStyle.stroke..strokeWidth = 3);
+    }
   }
 
   @override
   bool shouldRepaint(covariant _MappingSessionPainter oldDelegate) {
-    return oldDelegate.session != session;
+    return oldDelegate.session != session ||
+        oldDelegate.selectedPointIndex != selectedPointIndex;
   }
 }

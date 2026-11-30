@@ -394,11 +394,18 @@ class _Continuous3DMappingScreenState
 
   // One tap at a known landing; NO keyboard, route reset, or interruption.
   // A floor marker is OPTIONAL metadata — measured XYZ is already recorded.
-  void _markNextFloor() {
+  void _markFloor({required bool upstairs}) {
     if (!_recording || _paused || _trackingInterrupted || _points.isEmpty) {
       return;
     }
-    final next = _floor == -1 ? 1 : _floor + 1;
+    final next = upstairs
+        ? (_floor == -1 ? 1 : _floor + 1)
+        : (_floor == 1 ? -1 : _floor - 1);
+    if (_markers.any((m) => m.type == 'floor_level' &&
+        m.pointIndex == _points.length - 1)) {
+      setState(() => _message = 'A floor label already exists here. Walk to the next landing before marking another floor.');
+      return;
+    }
     final last = _points.last;
     setState(() {
       _floor = next;
@@ -900,7 +907,7 @@ class _Continuous3DMappingScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('V11 • Campus 3D Mapper'),
+        title: const Text('Campus 3D Mapper'),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 30),
@@ -1056,9 +1063,15 @@ class _Continuous3DMappingScreenState
             const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed: _busy || _paused || _trackingInterrupted
-                  ? null : _markNextFloor,
-              icon: const Icon(Icons.layers_rounded),
-              label: const Text('REACHED NEXT FLOOR (OPTIONAL)'),
+                  ? null : () => _markFloor(upstairs: true),
+              icon: const Icon(Icons.arrow_upward),
+              label: const Text('REACHED UPPER FLOOR'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy || _paused || _trackingInterrupted
+                  ? null : () => _markFloor(upstairs: false),
+              icon: const Icon(Icons.arrow_downward),
+              label: const Text('REACHED LOWER FLOOR'),
             ),
             const SizedBox(height: 8),
             FilledButton.tonalIcon(
