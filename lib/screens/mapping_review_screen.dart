@@ -7,6 +7,7 @@ import '../services/continuous_3d_trace.dart';
 import '../services/loop_closure_diagnostics.dart';
 import '../services/venue_override_storage.dart';
 import '../services/venue_3d_graph_service.dart';
+import '../services/section_alignment_service.dart';
 import '../widgets/mapping_session_map.dart';
 import 'recording_editor_3d_screen.dart';
 
@@ -58,6 +59,56 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
       content: Text('Edited copy saved. Open the newest recording to publish it.'),
     ));
     Navigator.of(context).pop(true);
+  }
+
+  Future<void> _alignAndAddSection() async {
+    final current = _document;
+    if (_busy || current == null || !current.isContinuous3D ||
+        current.appliedSessionIds.contains(widget.session.id)) return;
+    setState(() => _busy = true);
+    try {
+      final section = const Venue3DGraphService().build(
+          template: current.venue, session: widget.session);
+      final result = const SectionAlignmentService().align(current.venue, section);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Check shared physical junctions'),
+          content: SingleChildScrollView(child: Text(
+            'Matched: ${result.sharedNames.join(', ')}\n\n'
+            'Maximum alignment residual: ${result.maxErrorMeters.toStringAsFixed(2)} m.\n\n'
+            'Confirm these are the SAME real physical points in both walks, '
+            'not merely similar names. This experimental merge preserves '
+            'both recordings and backs up the active graph. Routes using '
+            'the new joins are MAP PREVIEW ONLY until field validation.',
+          )),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Add aligned section')),
+          ],
+        ),
+      ) ?? false;
+      if (!mounted || !confirmed) return;
+      await _overrideStorage.saveGraphBackup(current);
+      await _overrideStorage.save(VenueOverrideDocument(
+        venue: result.venue,
+        coordinateSpace: 'world_xyz_3d',
+        appliedSessionIds: [...current.appliedSessionIds, widget.session.id],
+        updatedAt: DateTime.now(),
+      ));
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(duration: const Duration(seconds: 8),
+          content: Text('Section not added: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _publishContinuous3D() async {
@@ -306,8 +357,20 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
               icon: const Icon(Icons.edit_road_rounded),
               label: const Text('EDIT 3D RECORDING'),
             ),
-            const Text('Edits create a new recording. Publishing replaces the '
-                'active graph with that recording; it does not merge independent sessions.'),
+            if (_document?.isContinuous3D == true && !alreadyApplied) ...[
+              OutlinedButton.icon(
+                onPressed: _busy || _loading ? null : _alignAndAddSection,
+                icon: const Icon(Icons.merge_rounded),
+                label: const Text('ALIGN & ADD SECTION (EXPERIMENTAL)'),
+              ),
+              const Text('In both recordings, tag at least three identical '
+                  'physical points as JOIN A, JOIN B, JOIN C (or other unique '
+                  'JOIN names). Keep the points several metres apart. '
+                  'Alignment must pass a measured error check. Cross-section '
+                  'AR remains disabled; use the map route preview.'),
+            ],
+            const Text('Edits create a new recording. Publish replaces the '
+                'active graph; Align & Add keeps the existing sections.'),
             const SizedBox(height: 12),
           ],
           MappingSessionMap(session: session),
