@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../models/mapping_session.dart';
+import '../services/mapping_storage.dart';
+import '../services/venue_project_bundle.dart';
+import '../services/venue_project_transfer.dart';
 import '../models/venue.dart';
 import '../services/venue_mapping_service.dart';
 import '../services/continuous_3d_trace.dart';
@@ -59,6 +62,29 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
       content: Text('Edited copy saved. Open the newest recording to publish it.'),
     ));
     Navigator.of(context).pop(true);
+  }
+
+  Future<void> _shareProject() async {
+    if (_busy || _loading) return;
+    setState(() => _busy = true);
+    try {
+      final document = await _overrideStorage.load(widget.currentVenue.id) ??
+          VenueOverrideDocument(venue: widget.currentVenue,
+              coordinateSpace: 'sample', appliedSessionIds: const [],
+              updatedAt: DateTime.now());
+      final recordings = (await const MappingStorage().listSessions())
+          .where((session) => session.venueId == widget.currentVenue.id).toList();
+      final bundle = VenueProjectBundle(document: document, recordings: recordings);
+      await const VenueProjectTransfer().shareFile(
+        name: bundle.suggestedFileName, content: bundle.encode(),
+      );
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not share project: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _alignAndAddSection() async {
@@ -346,31 +372,44 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
           if (session.isContinuous3D && !session.isDraft3D) ...[
-            FilledButton.icon(
-              onPressed: _busy || _loading || alreadyApplied ? null : _publishContinuous3D,
-              icon: const Icon(Icons.account_tree_rounded),
-              label: Text(alreadyApplied ? 'ACTIVE MAP' : 'PUBLISH 3D CAMPUS GRAPH'),
-            ),
-            OutlinedButton.icon(
-              onPressed: _busy || _loading || session.points.length < 2 ||
-                  session.effectiveSegmentStarts.length != 1 ? null : _editRecording,
-              icon: const Icon(Icons.edit_road_rounded),
-              label: const Text('EDIT 3D RECORDING'),
-            ),
-            if (_document?.isContinuous3D == true && !alreadyApplied) ...[
-              OutlinedButton.icon(
-                onPressed: _busy || _loading ? null : _alignAndAddSection,
-                icon: const Icon(Icons.merge_rounded),
-                label: const Text('ALIGN & ADD SECTION (EXPERIMENTAL)'),
+            Text(alreadyApplied ? 'In active campus map' : 'Saved path · not yet added to map',
+              style: const TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 10),
+            if (!alreadyApplied)
+              FilledButton.icon(
+                onPressed: _busy || _loading ? null :
+                    _document?.isContinuous3D == true ? _alignAndAddSection : _publishContinuous3D,
+                icon: Icon(_document?.isContinuous3D == true
+                    ? Icons.merge_rounded : Icons.account_tree_rounded),
+                label: Text(_document?.isContinuous3D == true
+                    ? 'Connect to campus map' : 'Use as first campus path'),
               ),
-              const Text('In both recordings, tag at least three identical '
-                  'physical points as JOIN A, JOIN B, JOIN C (or other unique '
-                  'JOIN names). Keep the points several metres apart. '
-                  'Alignment must pass a measured error check. Cross-section '
-                  'AR remains disabled; use the map route preview.'),
-            ],
-            const Text('Edits create a new recording. Publish replaces the '
-                'active graph; Align & Add keeps the existing sections.'),
+            Row(children: [
+              Expanded(child: OutlinedButton.icon(
+                onPressed: _busy || _loading || session.points.length < 2 ||
+                    session.effectiveSegmentStarts.length != 1 ? null : _editRecording,
+                icon: const Icon(Icons.edit_rounded), label: const Text('Edit path'),
+              )),
+              const SizedBox(width: 8),
+              Expanded(child: OutlinedButton.icon(
+                onPressed: _busy || _loading ? null : _shareProject,
+                icon: const Icon(Icons.share_rounded), label: const Text('Share project'),
+              )),
+            ]),
+            if (_document?.isContinuous3D == true && !alreadyApplied)
+              ExpansionTile(
+                title: const Text('How to connect paths'),
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text('The existing map and this path need at least three matching physical JOIN locations, spread over at least 3 m. Alignment is checked before saving. Cross-section routes are map-preview only.'),
+                  ),
+                  TextButton(
+                    onPressed: _busy || _loading ? null : _publishContinuous3D,
+                    child: const Text('Replace active map instead…'),
+                  ),
+                ],
+              ),
             const SizedBox(height: 12),
           ],
           MappingSessionMap(session: session),
@@ -559,41 +598,8 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
             ),
           if (alreadyApplied) const SizedBox(height: 12),
           if (session.isContinuous3D) ...[
-            Card(
-              color: const Color(0x22166485),
-              child: Padding(
-                padding: const EdgeInsets.all(15),
-                child: Text(
-                  ('UNIFIED 3D CAMPUS ROUTE — '
-                  '${trace!.pathMeters.toStringAsFixed(1)} m XYZ path, '
-                  '${trace.netHeightMeters.toStringAsFixed(1)} m net height, '
-                  '${trace.ascentMeters.toStringAsFixed(1)} m total ascent.\n\n') +
-                  (session.isDraft3D
-                      ? 'AUTOSAVED SAFETY DRAFT: this is not a completed '
-                          'route. It remains available after a crash, but '
-                          'cannot replace the active campus graph.'
-                      : 'Publish this continuous route as the active '
-                          '3D campus venue. It keeps actual XYZ heights, '
-                          'room labels, stair links and visual checkpoints. '
-                          'The existing venue is backed up. '
-                          'A saved offline scene can restore camera alignment; '
-                          'physical accuracy still requires testing.'),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: _busy || session.isDraft3D || alreadyApplied
-                  ? null : _publishContinuous3D,
-              icon: const Icon(Icons.account_tree_rounded),
-              label: Text(
-                session.isDraft3D
-                    ? 'DRAFT — FINISH A ROUTE FIRST'
-                    : alreadyApplied
-                        ? '3D GRAPH ALREADY PUBLISHED'
-                        : 'PUBLISH 3D CAMPUS GRAPH',
-              ),
-            ),
+            if (session.isDraft3D)
+              const Text('Unfinished safety copy. Not eligible to connect or publish.'),
           ] else ...[
           FilledButton.icon(
             onPressed: _busy ? null : _apply,

@@ -654,87 +654,60 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      const Text(
-                        'PORTABLE OFFLINE PROJECT',
-                        style: TextStyle(
-                          color: Colors.white54,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Share the campus graph with another Android phone. '
-                        'The file contains XYZ routes, floors, destinations, '
-                        'QR checkpoints, offline visual references and recordings.',
-                        style: TextStyle(color: Colors.white60, fontSize: 12),
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: _projectBusy ? null : _createProject,
-                        icon: const Icon(Icons.add_circle_outline_rounded),
-                        label: const Text('CREATE NEW CAMPUS PROJECT'),
-                      ),
-                      const SizedBox(height: 7),
-                      OutlinedButton.icon(
-                        onPressed: _projectBusy ? null : _switchProject,
-                        icon: const Icon(Icons.swap_horiz_rounded),
-                        label: const Text('SWITCH SAVED PROJECT'),
-                      ),
-                      const SizedBox(height: 7),
-                      FilledButton.icon(
-                        onPressed: _projectBusy || _venue == null ? null : _shareProject,
-                        icon: const Icon(Icons.share_rounded),
-                        label: const Text('SHARE MAPPING PROJECT'),
-                      ),
-                      const SizedBox(height: 7),
-                      OutlinedButton.icon(
-                        onPressed: _projectBusy || _venue == null ? null : _exportProject,
-                        icon: const Icon(Icons.save_alt_rounded),
-                        label: const Text('SAVE PROJECT FILE (.ARNAV.JSON)'),
-                      ),
-                      const SizedBox(height: 7),
-                      OutlinedButton.icon(
-                        onPressed: _projectBusy ? null : _importProject,
-                        icon: const Icon(Icons.file_open_rounded),
-                        label: const Text('IMPORT SHARED PROJECT FILE'),
-                      ),
-                      if (_projectBusy) ...[
-                        const SizedBox(height: 8),
-                        const LinearProgressIndicator(),
-                      ],
-                      const SizedBox(height: 14),
-                      if (!is3D)
-                        FilledButton.icon(
-                          onPressed: _venue == null ? null : _openGraphEditor,
-                          icon: const Icon(Icons.edit_road_rounded),
-                          label: const Text('EDIT SAVED VENUE WAYPOINTS'),
-                        )
-                      else
-                        const Text(
-                          'Open a finished 3D recording below, then choose EDIT 3D '
-                          'RECORDING to rename, add, remove or trim locations. '
-                          'The active map stays unchanged until publishing.',
-                          style: TextStyle(color: Colors.white60, fontSize: 12),
-                        ),
-                      if (_hasGraphBackup) ...[
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: _restoreGraphBackup,
-                          icon: const Icon(Icons.restore_rounded),
-                          label: const Text('RESTORE PREVIOUS GRAPH'),
-                        ),
-                      ],
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: _restoreBundled,
-                        icon: const Icon(Icons.restart_alt_rounded),
-                        label: const Text('RESTORE BUNDLED SAMPLE'),
+                      Row(children: [
+                        Expanded(child: FilledButton.icon(
+                          onPressed: _projectBusy || _venue == null ? null : _shareProject,
+                          icon: const Icon(Icons.share_rounded),
+                          label: const Text('Share project'),
+                        )),
+                        const SizedBox(width: 8),
+                        Expanded(child: OutlinedButton.icon(
+                          onPressed: _projectBusy ? null : _importProject,
+                          icon: const Icon(Icons.file_open_rounded),
+                          label: const Text('Import'),
+                        )),
+                      ]),
+                      if (_projectBusy) const LinearProgressIndicator(),
+                      ExpansionTile(
+                        title: const Text('Project settings'),
+                        children: [
+                          ListTile(
+                            leading: const Icon(Icons.add_circle_outline_rounded),
+                            title: const Text('New campus project'),
+                            onTap: _projectBusy ? null : _createProject,
+                          ),
+                          ListTile(
+                            leading: const Icon(Icons.swap_horiz_rounded),
+                            title: const Text('Switch project'),
+                            onTap: _projectBusy ? null : _switchProject,
+                          ),
+                          ListTile(
+                            leading: const Icon(Icons.save_alt_rounded),
+                            title: const Text('Save offline project file'),
+                            onTap: _projectBusy || _venue == null ? null : _exportProject,
+                          ),
+                          if (!is3D)
+                            ListTile(
+                              leading: const Icon(Icons.edit_road_rounded),
+                              title: const Text('Legacy waypoint editor'),
+                              onTap: _venue == null ? null : _openGraphEditor,
+                            ),
+                          if (_hasGraphBackup)
+                            ListTile(
+                              leading: const Icon(Icons.restore_rounded),
+                              title: const Text('Restore previous map'),
+                              onTap: _projectBusy ? null : _restoreGraphBackup,
+                            ),
+                          ListTile(
+                            leading: const Icon(Icons.restart_alt_rounded),
+                            title: const Text('Restore demo map'),
+                            onTap: _projectBusy ? null : _restoreBundled,
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 22),
                       const Text(
-                        'OFFLINE RECORDINGS',
+                        'SAVED PATHS',
                         style: TextStyle(
                           color: Colors.white54,
                           fontSize: 11,
@@ -751,7 +724,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
                             borderRadius: BorderRadius.circular(18),
                           ),
                           child: const Text(
-                            'No saved walk recordings yet.',
+                            'No recorded paths yet.',
                             style: TextStyle(color: Colors.white54),
                           ),
                         )
