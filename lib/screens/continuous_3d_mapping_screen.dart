@@ -63,6 +63,7 @@ class _Continuous3DMappingScreenState
   bool _recording = false;
   bool _paused = false;
   bool _trackingInterrupted = false;
+  int _resumeAfterPoseNanos = 0;
   bool _busy = false;
   String _message =
       'Start once at a known corridor on the lower floor. Keep the same '
@@ -140,8 +141,8 @@ class _Continuous3DMappingScreenState
           pose.tracking == 'PAUSED') {
         _trackingInterruptions++;
         _trackingInterrupted = true;
+        _automaticRecoveryPending = !_paused && !_busy;
         _paused = true;
-        _automaticRecoveryPending = true;
         _recoverySamples = 0;
         _message =
             'TRACKING PAUSED — the saved path is protected. '
@@ -170,6 +171,12 @@ class _Continuous3DMappingScreenState
       return;
     }
     if (!_recording) return;
+    // Capture, naming and previews are explicit stops, not walking.
+    // Never append samples or auto-resume while any modal operation is open.
+    if (_busy) {
+      _refresh();
+      return;
+    }
     if (_trackingInterrupted) {
       final gap = _points.isEmpty
           ? double.infinity
@@ -376,8 +383,12 @@ class _Continuous3DMappingScreenState
       return;
     }
     if (!_pose.isTracking || _trackingInterrupted || _points.isEmpty) return;
+    if (_pose.timestampNanos <= _resumeAfterPoseNanos) {
+      setState(() => _message = 'Waiting for a fresh camera pose. Hold still and retry RESUME.');
+      return;
+    }
     final gap = _distance(_points.last, _pointFrom(_pose));
-    if (gap > 1.2) {
+    if (gap > 0.60) {
       setState(() {
         _message =
             'Cannot resume: ${gap.toStringAsFixed(1)} m from the last '
@@ -515,8 +526,12 @@ class _Continuous3DMappingScreenState
   }
 
   Future<void> _placeOfflineCheckpoint() async {
-    if (!_recording || _paused || _trackingInterrupted || _busy ||
-        _points.isEmpty || !_arStarted) return;
+    if (!_recording || _trackingInterrupted || _busy ||
+        _points.isEmpty || !_arStarted || !_pose.isTracking) return;
+    if (_distance(_points.last, _pointFrom(_pose)) > 0.60) {
+      setState(() => _message = 'Return near the last recorded point before adding an entrance.');
+      return;
+    }
 
     // Any entrance on any mapped floor; never reset the original XYZ basis.
     final linkedPoint = _points.last;
@@ -594,16 +609,15 @@ class _Continuous3DMappingScreenState
           'The existing route remains unchanged.';
     } finally {
       if (mounted) {
-        final safeToResume = _recording && !_trackingInterrupted &&
-            _pose.isTracking &&
-            _distance(linkedPoint, _pointFrom(_pose)) <= 0.80;
+        // QR placement suppresses regular mapping pose events. The cached
+        // pose at overlay close may be stale; do not restart from it.
         setState(() {
           _busy = false;
-          _paused = !safeToResume;
-          _message = safeToResume
-              ? '$message Recording resumed.'
-              : '$message Return near the last mapped point and '
-                'tap RESUME to avoid a false route connection.';
+          _paused = true;
+          _automaticRecoveryPending = false;
+          _resumeAfterPoseNanos = _pose.timestampNanos;
+          _message = '$message Path is PAUSED. Return to the last mapped '
+              'point and press RESUME after tracking updates.';
         });
         if (stored) _autoSaveDraft(force: true);
       }
@@ -1082,7 +1096,7 @@ class _Continuous3DMappingScreenState
             ),
             const SizedBox(height: 8),
             FilledButton.icon(
-              onPressed: _busy || _paused || _trackingInterrupted
+              onPressed: _busy || _trackingInterrupted
                   ? null : _placeOfflineCheckpoint,
               icon: const Icon(Icons.add_location_rounded),
               label: const Text('PLACE VIRTUAL QR / ENTRANCE'),
@@ -1091,8 +1105,8 @@ class _Continuous3DMappingScreenState
             const Text(
               'Tap to OPEN THE AR CAMERA FIRST. Place the virtual QR, then '
               'SAVE START AREA using a distinctive physical wall/sign. '
-              'Name the checkpoint AFTER capture. Repeat anywhere along '
-              'the route without resetting the measured XYZ path.',
+              'Name the checkpoint AFTER capture. Mapping stays paused '
+              'until you return to the last point and press RESUME.',
               style: TextStyle(color: Colors.white54, fontSize: 11),
             ),
             const SizedBox(height: 8),
