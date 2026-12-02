@@ -176,6 +176,14 @@ class ArCoreTrackingEngine(
     // Navigation alignment frame. The physical origin is a real ARCore
     // Anchor; route basis vectors live in that anchor-local X/Z plane.
     private var navigationWorldAnchor: Anchor? = null
+    // V21: one nearby active anchor plus at most one pending handoff.
+    // Offset is expressed in the original, verified map coordinate frame.
+    private var navigationChunkOffset = floatArrayOf(0f, 0f, 0f)
+    private var navigationPendingAnchor: Anchor? = null
+    private var navigationPendingOffset: FloatArray? = null
+    private var navigationPendingSince = 0L
+    private var navigationPendingStableFrames = 0
+    private var navigationChunkRetryAfter = 0L
     // Fixed world height of the visible AR path. Estimated once at relocalization
     // from the actual phone pose; never tied to the floating QR's elevation.
     private var navigationRouteWorldY: Float? = null
@@ -2273,6 +2281,8 @@ class ArCoreTrackingEngine(
                     return
                 }
 
+                if (navigationHeightAware && !updateLocalRouteAnchor(
+                        activeSession, currentPose, frame.timestamp)) return
                 val local = navigationLocalPosition(currentPose)
                 val worldBasis = navigationWorldBasis()
                 emitHorizontalPose(
@@ -2328,24 +2338,18 @@ class ArCoreTrackingEngine(
                     !navigationPositionUncertain && navigationRouteMismatchSinceNanos == 0L
                 ) {
                     if (navigationHeightAware) {
-                        // No X-ray view of the entire 100m loop. Show only
-                        // a short upcoming measured section, not other floors.
-                        val first = (activeRouteIndex - 1).coerceAtLeast(0)
-                        var last = activeRouteIndex
-                        var ahead = routeDistance(navigationPoints[first], navigationPoints[last])
-                        while (last < worldPoints.lastIndex && ahead < 8f) {
-                            ahead += routeDistance(navigationPoints[last], navigationPoints[last + 1])
-                            last++
+                        // Clip the measured route, including long individual
+                        // segments, to a genuinely local metric window.
+                        val chunk = localRouteRibbon(worldPoints, local)
+                        if (chunk != null) {
+                            breadcrumbRenderer.draw(
+                                camera, chunk.points, 1, null, null,
+                                drawDestination = chunk.reachesDestination,
+                            )
+                        } else {
+                            setNavigationArrowVisible(false)
+                            setNavigationHud("LOCAL PATH UNAVAILABLE — stop and check position.")
                         }
-                        breadcrumbRenderer.draw(
-                            camera,
-                            worldPoints.subList(first, last + 1),
-                            activeRouteIndex - first,
-                            null, // no invented straight connector across obstacles
-                            if (first == 0 && navigationOfflineEnabled)
-                                routeAnchor.pose.translation else null,
-                            drawDestination = last == worldPoints.lastIndex,
-                        )
                     } else {
                         breadcrumbRenderer.draw(
                             camera, worldPoints, activeRouteIndex,
@@ -3480,7 +3484,8 @@ class ArCoreTrackingEngine(
         val anchor = navigationWorldAnchor ?: return
         if (anchor.trackingState != TrackingState.TRACKING) return
 
-        val pose = anchor.pose
+        val pose = navigationMapPose() ?: return
+        if (navigationHeightAware && vectorDistance(camera.pose.translation, pose.translation) > 4f) return
         qrPlacementRenderer.draw(
             camera = camera,
             center = pose.translation,
@@ -4332,6 +4337,9 @@ class ArCoreTrackingEngine(
     }
 
     private fun releaseNavigationAnchor() {
+        clearPendingRouteAnchor()
+        navigationChunkOffset = floatArrayOf(0f, 0f, 0f)
+        navigationChunkRetryAfter = 0L
         try {
             navigationWorldAnchor?.detach()
         } catch (_: Exception) {
@@ -4339,22 +4347,172 @@ class ArCoreTrackingEngine(
         navigationWorldAnchor = null
     }
 
+    /** Recover the same map origin from the current local ARCore anchor.
+     * A local anchor is NOT a new physical localization measurement. */
+    private fun navigationMapPose(): Pose? {
+        val anchor = navigationWorldAnchor ?: return null
+        val offset = navigationChunkOffset
+        return anchor.pose.compose(Pose.makeTranslation(
+            -offset[0], -offset[1], -offset[2],
+        ))
+    }
+
+    private fun clearPendingRouteAnchor() {
+        try { navigationPendingAnchor?.detach() } catch (_: Exception) {}
+        navigationPendingAnchor = null
+        navigationPendingOffset = null
+        navigationPendingSince = 0L
+        navigationPendingStableFrames = 0
+    }
+
+    /**
+     * Re-anchor the local coordinate frame near the current camera after
+     * approximately 3 m. The pending anchor must agree with the previous
+     * map pose before taking over. No path snapping, pose reset or second
+     * scene lock is claimed. Common-mode drift remains possible.
+     */
+    private fun updateLocalRouteAnchor(
+        activeSession: Session, cameraPose: Pose, timestamp: Long,
+    ): Boolean {
+        val active = navigationWorldAnchor ?: return false
+        val mapPose = navigationMapPose() ?: return false
+        val distance = vectorDistance(cameraPose.translation, active.pose.translation)
+        val pending = navigationPendingAnchor
+        val offset = navigationPendingOffset
+        if (pending != null && offset != null) {
+            if (pending.trackingState == TrackingState.TRACKING) {
+                val expected = mapPose.compose(Pose.makeTranslation(
+                    offset[0], offset[1], offset[2],
+                ))
+                val actual = pending.pose
+                val positionError = vectorDistance(expected.translation, actual.translation)
+                // Compare basis points too; a small origin error alone does
+                // not establish that the heading or vertical axis agrees.
+                val axisError = listOf(
+                    floatArrayOf(3f, 0f, 0f), floatArrayOf(0f, 3f, 0f),
+                    floatArrayOf(0f, 0f, 3f),
+                ).maxOf { vectorDistance(expected.transformPoint(it), actual.transformPoint(it)) }
+                if (positionError <= 0.20f && axisError <= 0.30f) {
+                    navigationPendingStableFrames++
+                    if (navigationPendingStableFrames >= 3) {
+                        navigationWorldAnchor = pending
+                        navigationChunkOffset = offset
+                        // Transfer ownership before clearing pending state.
+                        navigationPendingAnchor = null
+                        clearPendingRouteAnchor()
+                        try { active.detach() } catch (_: Exception) {}
+                        logOfflineDiagnostic("LOCAL_ANCHOR_HANDOFF",
+                            "routeIndex=$activeRouteIndex error=$positionError axis=$axisError")
+                        return true
+                    }
+                } else {
+                    navigationPendingStableFrames = 0
+                }
+            } else {
+                navigationPendingStableFrames = 0
+            }
+            if (pending.trackingState == TrackingState.STOPPED ||
+                timestamp - navigationPendingSince > 2_000_000_000L) {
+                clearPendingRouteAnchor()
+                navigationChunkRetryAfter = timestamp + 1_000_000_000L
+                logOfflineDiagnostic("LOCAL_ANCHOR_RETRY", "Local anchor did not settle")
+            }
+        } else if (distance >= 3f && timestamp >= navigationChunkRetryAfter) {
+            try {
+                val nextOffset = mapPose.inverse().transformPoint(cameraPose.translation)
+                val desired = mapPose.compose(Pose.makeTranslation(
+                    nextOffset[0], nextOffset[1], nextOffset[2],
+                ))
+                navigationPendingAnchor = activeSession.createAnchor(desired)
+                navigationPendingOffset = nextOffset
+                navigationPendingSince = timestamp
+                navigationPendingStableFrames = 0
+            } catch (_: Exception) {
+                clearPendingRouteAnchor()
+                navigationChunkRetryAfter = timestamp + 1_000_000_000L
+            }
+        }
+        // Do not keep pretending a distant anchor is a local reference.
+        if (distance > 7f) {
+            setNavigationArrowVisible(false)
+            setNavigationHud("LOCAL TRACKING CHECK — stop and hold the phone steady.")
+            return false
+        }
+        return true
+    }
+
+    private data class LocalRouteRibbon(
+        val points: List<FloatArray>, val reachesDestination: Boolean,
+    )
+
+    /**
+     * Stream no more than 4 m of upcoming saved polyline. Start at the
+     * projection onto the ordered active segment, not at an arbitrary
+     * camera position. Clip even a single very long simplified edge.
+     * The entire visible ribbon stays within 7.5 m of its local anchor.
+     */
+    private fun localRouteRibbon(
+        worldPoints: List<FloatArray>, local: LocalPosition,
+    ): LocalRouteRibbon? {
+        val anchor = navigationWorldAnchor ?: return null
+        if (worldPoints.size < 2) return null
+        val index = activeRouteIndex.coerceIn(1, worldPoints.lastIndex)
+        val a = navigationPoints[index - 1]
+        val b = navigationPoints[index]
+        val dx = b.rightMeters - a.rightMeters
+        val df = b.forwardMeters - a.forwardMeters
+        val du = b.upMeters - a.upMeters
+        val len2 = dx * dx + df * df + du * du
+        val t = if (len2 < 0.000001f) 0f else (
+            ((local.right - a.rightMeters) * dx +
+                (local.forward - a.forwardMeters) * df +
+                (navigationUserMeasuredUp(local) - a.upMeters) * du) / len2
+            ).coerceIn(0f, 1f)
+        fun lerp(p: FloatArray, q: FloatArray, f: Float): FloatArray =
+            FloatArray(3) { p[it] + (q[it] - p[it]) * f }
+        var previous = lerp(worldPoints[index - 1], worldPoints[index], t)
+        var budget = minOf(4f, 7.5f - vectorDistance(anchor.pose.translation, previous))
+        if (budget <= 0.05f) return null
+        val visible = mutableListOf(previous)
+        for (i in index..worldPoints.lastIndex) {
+            val target = worldPoints[i]
+            val length = vectorDistance(previous, target)
+            if (length <= 0.0001f) {
+                if (i == worldPoints.lastIndex) {
+                    return LocalRouteRibbon(visible + listOf(target), true)
+                }
+                continue
+            }
+            if (length > budget) {
+                visible.add(lerp(previous, target, budget / length))
+                return LocalRouteRibbon(visible, false)
+            }
+            visible.add(target)
+            budget -= length
+            previous = target
+            if (i == worldPoints.lastIndex) return LocalRouteRibbon(visible, true)
+            if (budget <= 0.0001f) return LocalRouteRibbon(visible, false)
+        }
+        return null
+    }
+
     private fun navigationAnchorLocalPoint(
         worldPoint: FloatArray,
     ): FloatArray? {
         val anchor = navigationWorldAnchor ?: return null
         if (anchor.trackingState == TrackingState.STOPPED) return null
-        return anchor.pose.inverse().transformPoint(worldPoint)
+        return navigationMapPose()?.inverse()?.transformPoint(worldPoint)
     }
 
     private fun navigationWorldBasis(): NavigationWorldBasis {
         val anchor = navigationWorldAnchor
             ?: return NavigationWorldBasis(0f, -1f, 1f, 0f)
 
-        val forwardWorld = anchor.pose.rotateVector(
+        val mapPose = navigationMapPose() ?: anchor.pose
+        val forwardWorld = mapPose.rotateVector(
             floatArrayOf(navigationForwardX, 0f, navigationForwardZ),
         )
-        val rightWorld = anchor.pose.rotateVector(
+        val rightWorld = mapPose.rotateVector(
             floatArrayOf(navigationRightX, 0f, navigationRightZ),
         )
 
@@ -4385,8 +4543,9 @@ class ArCoreTrackingEngine(
     private fun navigationUserWorldPoint(local: LocalPosition): FloatArray {
         val anchor = navigationWorldAnchor
             ?: return floatArrayOf(0f, -1.10f, 0f)
+        val mapPose = navigationMapPose() ?: anchor.pose
         val routeLocalHeight = navigationRouteAnchorLocalY
-            ?: navigationRouteWorldY?.let { it - anchor.pose.ty() }
+            ?: navigationRouteWorldY?.let { it - mapPose.ty() }
             ?: -1.10f
         val userHeight = if (navigationHeightAware) {
             navigationUserMeasuredUp(local) - navigationPoints.first().upMeters
@@ -4398,7 +4557,7 @@ class ArCoreTrackingEngine(
             navigationRightZ * local.right +
                 navigationForwardZ * local.forward,
         )
-        return anchor.pose.transformPoint(anchorLocal)
+        return mapPose.transformPoint(anchorLocal)
     }
     private fun trackingLocalPosition(pose: Pose): LocalPosition {
         val origin = trackingOriginPosition ?: pose.translation
@@ -4844,7 +5003,7 @@ class ArCoreTrackingEngine(
         val anchor = navigationWorldAnchor ?: return emptyList()
         if (anchor.trackingState != TrackingState.TRACKING) return emptyList()
 
-        val anchorPose = anchor.pose
+        val anchorPose = navigationMapPose() ?: return emptyList()
         val routeLocalHeight = navigationRouteAnchorLocalY
             ?: navigationRouteWorldY?.let { it - anchorPose.ty() }
             ?: -1.10f
