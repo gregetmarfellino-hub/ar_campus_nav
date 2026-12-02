@@ -240,6 +240,7 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
         checkpointRightMeters: checkpoint.checkpointRightMeters!,
         checkpointForwardMeters: checkpoint.checkpointForwardMeters!,
         checkpointFacingDegrees: checkpoint.checkpointFacingDegrees!,
+        checkpointUpMeters: checkpoint.checkpointUpMeters!,
       );
     }
 
