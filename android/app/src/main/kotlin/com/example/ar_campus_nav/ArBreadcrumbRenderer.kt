@@ -99,6 +99,7 @@ class ArBreadcrumbRenderer {
         activeIndex: Int,
         userWorldPoint: FloatArray? = null,
         startAnchorWorldPoint: FloatArray? = null,
+        drawDestination: Boolean = true,
     ) {
         if (program == 0 || worldPoints.isEmpty()) return
 
@@ -308,7 +309,7 @@ class ArBreadcrumbRenderer {
 
         // Final destination is larger and pink so it reads differently
         // from intermediate breadcrumbs.
-        if (remaining.size > 1) {
+        if (drawDestination && remaining.size > 1) {
             GLES20.glUniform4f(colorUniform, 1.0f, 0.42f, 0.60f, 1.0f)
             GLES20.glUniform1f(pointSizeUniform, 46f)
             GLES20.glDrawArrays(
