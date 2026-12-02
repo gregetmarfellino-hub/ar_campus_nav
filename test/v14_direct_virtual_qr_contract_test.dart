@@ -25,7 +25,7 @@ void main() {
     expect(action, contains('preserveMappingFrame: true'));
     expect(action, contains('if (placement == null) return;'));
     expect(action, contains('_autoSaveDraft(force: true)'));
-    expect(source, contains('PLACE VIRTUAL QR / ENTRANCE'));
+    expect(source, contains("Text('Add entrance')"));
   });
 
   test('native checkpoint QR is visible without first recognizing a plane', () {
