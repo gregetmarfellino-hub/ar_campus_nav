@@ -18,6 +18,7 @@ import '../services/mapping_storage.dart';
 import '../services/route_endpoint_policy.dart';
 import '../services/visual_anchor_spec.dart';
 import '../widgets/mapping_landmark_dialog.dart';
+import 'mapping_review_screen.dart';
 
 /// V10 experiment: record a REAL 3D trajectory in ONE running ARCore world.
 ///
@@ -52,6 +53,8 @@ class _Continuous3DMappingScreenState
   final List<MappingMarker> _markers = [];
   ArPose _pose = const ArPose(tracking: 'STOPPED');
   int _floor = 1;
+  late int _startFloor;
+  MappingSession? _finishedSession;
   int _stableSamples = 0;
   int _recoverySamples = 0;
   bool _automaticRecoveryPending = false;
@@ -82,7 +85,8 @@ class _Continuous3DMappingScreenState
   @override
   void initState() {
     super.initState();
-    _floor = widget.startFloor;
+    _startFloor = widget.startFloor;
+    _floor = _startFloor;
     _poses = _ar.poses.listen(_onPose, onError: (Object error) {
       if (!mounted) return;
       setState(() => _message = 'ARCore event: $error');
@@ -265,11 +269,11 @@ class _Continuous3DMappingScreenState
       id: id,
       venueId: widget.venue.id,
       venueName: widget.venue.name,
-      floor: widget.startFloor,
+      floor: _startFloor,
       createdAt: created,
       startAnchorId: null,
       startAnchorLabel:
-          '${_floorName(widget.startFloor)} live 3D session origin',
+          '${_floorName(_startFloor)} live 3D session origin',
       originHeadingDegrees: 0,
       stepLengthMeters: 0,
       source: isDraft ? 'arcore_spatial_3d_draft' : 'arcore_spatial_3d',
@@ -323,10 +327,13 @@ class _Continuous3DMappingScreenState
       _trackingInterrupted = false;
       _recoverySamples = 0;
       _automaticRecoveryPending = false;
-      _floor = widget.startFloor;
+      _floor = _startFloor;
       _trackingInterruptions = 0;
       _rejectedJumps = 0;
       _savedId = null;
+      _finishedSession = null;
+      _resumeAfterPoseNanos = 0;
+      _pose = const ArPose(tracking: 'STOPPED');
       _recordingStartedAt = DateTime.now();
       _recordingId =
           'continuous3d_${_recordingStartedAt!.microsecondsSinceEpoch}';
@@ -679,7 +686,7 @@ class _Continuous3DMappingScreenState
     setState(() {
       _markers.removeLast();
       _floor = _markers.where((m) => m.type == 'floor_level').isEmpty
-          ? widget.startFloor
+          ? _startFloor
           : _markers.last.floor;
       _message = 'Last floor label removed. Recorded XYZ samples unchanged.';
     });
@@ -826,7 +833,7 @@ class _Continuous3DMappingScreenState
         points: simplified.points,
         markers: simplified.markers,
         segmentStarts: simplified.segmentStarts,
-        startFloor: widget.startFloor,
+        startFloor: _startFloor,
       );
       if (analysis.pathMeters < 2.0) {
         throw StateError('Walk at least 2 metres of actual 3D route.');
@@ -848,13 +855,12 @@ class _Continuous3DMappingScreenState
         _automaticRecoveryPending = false;
         _trackingInterrupted = false;
         _savedId = session.id;
-        _message = 'SAVED ROUTE WITH SELECTABLE ENDPOINT: '
+        _finishedSession = session;
+        _message = 'Saved offline. '
             '${analysis.pathMeters.toStringAsFixed(1)} m path, '
             '${analysis.netHeightMeters.toStringAsFixed(1)} m height delta, '
             '${analysis.visitedFloors.length} labeled floor(s). '
-            'Route is saved offline. OPEN SAVED MAPPINGS → PUBLISH 3D '
-            'CAMPUS GRAPH to connect rooms, QR IDs and stairs. '
-            'Fresh-session AR positioning still requires landmark alignment.';
+            'Review, edit or connect this recording, or start a new path.';
       });
     } catch (error) {
       if (mounted) setState(() {
@@ -864,6 +870,65 @@ class _Continuous3DMappingScreenState
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// A new path is a new ARCore session and a new recording ID. Never
+  /// connect a paused route to a distant entrance by inventing a line.
+  Future<void> _startAnotherPath() async {
+    if (_busy || _arStarted || _recording || _starting) return;
+    final levels = <int>{
+      ...widget.venue.floors, _floor,
+      for (var f = -3; f <= 10; f++) if (f != 0) f,
+    }.where((f) => f != 0).toList()..sort();
+    var selected = _floor == 0 ? 1 : _floor;
+    final floor = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
+        title: const Text('Start a separate path'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Walk to the new starting location first. This creates a fresh recording; the previous path remains saved.'),
+          DropdownButton<int>(
+            isExpanded: true, value: selected,
+            items: [for (final level in levels)
+              DropdownMenuItem(value: level, child: Text(_floorName(level)))],
+            onChanged: (value) {
+              if (value != null) update(() => selected = value);
+            },
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, selected),
+            child: const Text('Start new path')),
+        ],
+      )),
+    );
+    if (!mounted || floor == null) return;
+    _startFloor = floor;
+    await _startRecording();
+  }
+
+  Future<void> _reviewFinishedPath() async {
+    final session = _finishedSession;
+    if (session == null || _busy || _arStarted) return;
+    await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
+      builder: (_) => MappingReviewScreen(session: session, currentVenue: widget.venue),
+    ));
+  }
+
+  Future<void> _confirmDiscard() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard this recording?'),
+        content: const Text('Only the current unfinished recording is removed. Saved paths stay intact.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep recording')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Discard')),
+        ],
+      ),
+    );
+    if (mounted && confirmed == true) await _discard();
   }
 
   Future<void> _discard() async {
@@ -900,9 +965,7 @@ class _Continuous3DMappingScreenState
         : _points.last.upMeters - _points.first.upMeters;
     final summary = _points.length >= 2
         ? Continuous3DTrace.analyze(
-            points: _points,
-            markers: _markers,
-            startFloor: widget.startFloor,
+            points: _points, markers: _markers, startFloor: _startFloor,
           )
         : null;
     final loopMarkers = _markers.where(
@@ -912,273 +975,156 @@ class _Continuous3DMappingScreenState
         : LoopClosureDiagnostics.measure(
             points: _points, pointIndex: loopMarkers.last.pointIndex,
           );
-    final status = _trackingInterrupted
-        ? 'TRACKING UNCERTAIN'
-        : _paused ? 'PAUSED'
-        : _recording ? 'RECORDING 3D'
-        : _starting ? 'LOCKING $_stableSamples/$_requiredStableSamples'
-        : 'STOPPED';
-
+    final status = _trackingInterrupted ? 'Tracking uncertain'
+        : _paused ? 'Paused' : _recording ? 'Recording'
+        : _starting ? 'Starting camera' : _finishedSession != null ? 'Saved' : 'Ready';
+    final canMark = _recording && !_busy && !_paused && !_trackingInterrupted;
+    final saved = _finishedSession;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Campus 3D Mapper'),
+        title: const Text('Record path'),
+        actions: [
+          if (_recording)
+            PopupMenuButton<String>(
+              enabled: !_busy,
+              onSelected: (action) {
+                switch (action) {
+                  case 'preview': unawaited(_previewInAr()); break;
+                  case 'loop': _markLoopClosure(); break;
+                  case 'undoFloor': _undoLastFloor(); break;
+                  case 'discard': unawaited(_confirmDiscard()); break;
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(value: 'preview',
+                  enabled: !_trackingInterrupted && _points.length >= 3,
+                  child: const Text('Preview path in AR')),
+                PopupMenuItem(value: 'loop',
+                  enabled: canMark && (summary?.pathMeters ?? 0) >= 10,
+                  child: const Text('Check drift at original start')),
+                PopupMenuItem(value: 'undoFloor',
+                  enabled: _markers.isNotEmpty && _markers.last.type == 'floor_level',
+                  child: const Text('Undo last floor label')),
+                const PopupMenuItem(value: 'discard', child: Text('Discard unfinished path')),
+              ],
+            ),
+        ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 8, 18, 30),
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'ONE MAPPER • ROOMS + QR + 3D STAIRS',
-                    style: TextStyle(
-                      color: _blue, fontWeight: FontWeight.w900, fontSize: 11,
-                    ),
+          Card(child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Expanded(child: Text(_floorName(_floor),
+                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+                Text(status, style: TextStyle(
+                  color: _trackingInterrupted ? const Color(0xFFFFC978)
+                      : _recording && !_paused ? _green : _blue,
+                  fontWeight: FontWeight.w700)),
+                if (_recording)
+                  PopupMenuButton<bool>(
+                    tooltip: 'Change floor at landing',
+                    enabled: canMark,
+                    icon: const Icon(Icons.layers_rounded),
+                    onSelected: (upstairs) => _markFloor(upstairs: upstairs),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: true, child: Text('Reached upper floor')),
+                      PopupMenuItem(value: false, child: Text('Reached lower floor')),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Map your actual campus',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w900, fontSize: 21,
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  Text(
-                    'START → WALK → TAG ROOMS / PLACE CHECKPOINTS → SAVE. '
-                    'Record corridors and stairs in one ARCore session. '
-                    'Floor changes are one-tap optional labels; '
-                    'there is no separate compass or per-floor mapper.',
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'After saving, open Saved Mappings and publish your '
-                    'XYZ recording to the campus venue graph. '
-                    'Printed QR labels identify places, but alignment '
-                    'from a fresh AR session still needs verification.',
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-          ),
+              ]),
+              const SizedBox(height: 8),
+              Text('${(summary?.pathMeters ?? 0).toStringAsFixed(1)} m recorded',
+                style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900)),
+              Text('${_markers.where((m) => m.type == 'destination').length} locations · '
+                  '${_markers.where((m) => m.type == 'anchor').length} entrances'),
+              const SizedBox(height: 8),
+              Text(_message, style: const TextStyle(height: 1.4)),
+              if (_recording && _draftError != null)
+                Text('Safety backup error: $_draftError',
+                  style: const TextStyle(color: Color(0xFFFFC978))),
+            ]),
+          )),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 9,
-            children: [
-              _metric('STATUS', status),
-              _metric('CURRENT', _floorName(_floor)),
-              _metric('HEIGHT DELTA', '${height.toStringAsFixed(1)} m'),
-              _metric('PATH', '${(summary?.pathMeters ?? 0).toStringAsFixed(1)} m'),
-              _metric('SAMPLES', '${_points.length}'),
-              _metric('TRACKING PAUSES', '$_trackingInterruptions'),
-              _metric('POSE JUMPS REJECTED', '$_rejectedJumps'),
-              if (latestLoopCheck != null)
-                _metric('LAST LOOP GAP',
-                    '${latestLoopCheck.discrepancyMeters.toStringAsFixed(2)} m'),
-              _metric('AR YAW (REL.)',
-                  '${_relativeYawDegrees.toStringAsFixed(0)}°'),
-              _metric('ROOM / QR MARKERS',
-                  '${_markers.where((m) => m.type != 'floor_level' &&
-                      m.type != LoopClosureDiagnostics.markerType).length}'),
-            ],
-          ),
-          const SizedBox(height: 13),
-          const Text(
-            'MEASURED ELEVATION PROFILE',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            height: 184,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(18),
-              color: const Color(0xFF0D1527),
-            ),
-            padding: const EdgeInsets.all(12),
-            child: CustomPaint(
-              painter: _ElevationProfile(
-                points: List.unmodifiable(_points),
-                floorMarkers: List.unmodifiable(_markers),
-              ),
-              child: const SizedBox.expand(),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Ascent: ${(summary?.ascentMeters ?? 0).toStringAsFixed(1)} m '
-            '• Descent: ${(summary?.descentMeters ?? 0).toStringAsFixed(1)} m'
-            ' • Marked floors: ${summary?.visitedFloors.map(_floorName).join(' → ') ?? _floorName(_floor)}',
-            style: const TextStyle(color: Colors.white60, fontSize: 11),
-          ),
-          const SizedBox(height: 14),
-          Card(
-            color: _trackingInterrupted
-                ? const Color(0x553F2814) : null,
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Text(_message, style: const TextStyle(height: 1.45)),
-            ),
-          ),
-          if (_recording) ...[
-            const SizedBox(height: 6),
-            Text(
-              _draftError != null
-                  ? 'Offline draft not saved: $_draftError'
-                  : _draftSavedPoints > 0
-                      ? 'Offline safety copy: $_draftSavedPoints points saved'
-                      : 'Offline safety copy starts automatically after recording.',
-              style: TextStyle(
-                color: _draftError == null
-                    ? const Color(0xFF3DDC97)
-                    : const Color(0xFFFFC978),
-                fontSize: 11,
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          if (!_arStarted && !_starting) ...[
-            FilledButton.icon(
-              onPressed: _busy ? null : _startRecording,
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: Text(_savedId == null
-                  ? 'START CONTINUOUS 3D RECORDING'
-                  : 'RECORD ANOTHER 3D ROUTE'),
-            ),
-            if (_savedId != null) ...[
-              const SizedBox(height: 9),
-              const Text(
-                'Saved offline. Open SAVED MAPPINGS to publish this '
-                '3D graph. Existing venue stays unchanged until you publish.',
-                style: TextStyle(color: _green),
-              ),
-            ],
-          ] else if (_starting) ...[
+          if (_starting) ...[
             const LinearProgressIndicator(),
-            const SizedBox(height: 10),
-            Text(
-              'Stabilizing ARCore: $_stableSamples/$_requiredStableSamples',
-            ),
-            TextButton(
-              onPressed: _busy ? null : _discard,
-              child: const Text('CANCEL'),
-            ),
+            TextButton(onPressed: _busy ? null : _confirmDiscard,
+              child: const Text('Cancel')),
           ] else if (_recording) ...[
-            FilledButton.icon(
-              onPressed: _busy || _trackingInterrupted ? null : _togglePause,
-              icon: Icon(_paused
-                  ? Icons.play_arrow_rounded : Icons.pause_rounded),
-              label: Text(_paused ? 'RESUME NEAR LAST POINT'
-                  : 'PAUSE RECORDING (OPTIONAL)'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _busy || _paused || _trackingInterrupted
-                  ? null : () => _markFloor(upstairs: true),
-              icon: const Icon(Icons.arrow_upward),
-              label: const Text('REACHED UPPER FLOOR'),
-            ),
-            OutlinedButton.icon(
-              onPressed: _busy || _paused || _trackingInterrupted
-                  ? null : () => _markFloor(upstairs: false),
-              icon: const Icon(Icons.arrow_downward),
-              label: const Text('REACHED LOWER FLOOR'),
+            FilledButton.tonalIcon(
+              onPressed: canMark ? _markLandmark : null,
+              icon: const Icon(Icons.add_location_alt_rounded),
+              label: const Text('Add location'),
             ),
             const SizedBox(height: 8),
             FilledButton.tonalIcon(
-              onPressed: _busy || _paused || _trackingInterrupted
-                  ? null : _markLandmark,
-              icon: const Icon(Icons.add_location_alt_rounded),
-              label: const Text('TAG ROOM / STAIR / LOCATION'),
+              onPressed: _busy || _trackingInterrupted ? null : _placeOfflineCheckpoint,
+              icon: const Icon(Icons.qr_code_2_rounded),
+              label: const Text('Add entrance'),
             ),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(child: OutlinedButton.icon(
+                onPressed: _busy || _trackingInterrupted ? null : _togglePause,
+                icon: Icon(_paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+                label: Text(_paused ? 'Resume' : 'Pause'),
+              )),
+              const SizedBox(width: 8),
+              Expanded(child: FilledButton.icon(
+                onPressed: _busy || _points.length < 2 ? null : _saveAndStop,
+                icon: const Icon(Icons.stop_rounded),
+                label: const Text('Finish & save'),
+              )),
+            ]),
             const SizedBox(height: 8),
-            FilledButton.icon(
-              onPressed: _busy || _trackingInterrupted
-                  ? null : _placeOfflineCheckpoint,
-              icon: const Icon(Icons.add_location_rounded),
-              label: const Text('PLACE VIRTUAL QR / ENTRANCE'),
-            ),
-            const SizedBox(height: 5),
-            const Text(
-              'Tap to OPEN THE AR CAMERA FIRST. Place the virtual QR, then '
-              'SAVE START AREA using a distinctive physical wall/sign. '
-              'Name the checkpoint AFTER capture. Mapping stays paused '
-              'until you return to the last point and press RESUME.',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
-            ),
+            Text(_trackingInterrupted
+              ? 'Finish saves only the last trusted path.'
+              : _paused
+                ? 'Resume only near the last point, or finish and start a separate path.'
+                : 'Use the floor menu at stair landings. Finish whenever this section is complete.',
+              style: const TextStyle(color: Colors.white60, fontSize: 12)),
+          ] else if (saved != null) ...[
+            FilledButton.icon(onPressed: _busy ? null : _reviewFinishedPath,
+              icon: const Icon(Icons.folder_open_rounded),
+              label: const Text('Review saved path')),
             const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _busy || _paused || _trackingInterrupted ||
-                      (summary?.pathMeters ?? 0) < 10
-                  ? null : _markLoopClosure,
-              icon: const Icon(Icons.analytics_outlined),
-              label: const Text('CHECK DRIFT: RETURNED TO START'),
-            ),
-            const SizedBox(height: 5),
-            const Text(
-              'Only tap while physically back at the SAME starting spot '
-              'after at least 10 m of walking. Reports a 3D loop gap; '
-              'does not correct geometry or prove metric accuracy.',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
-            ),
-            if (_markers.any((m) => m.type == 'floor_level')) ...[
-              const SizedBox(height: 4),
-              TextButton.icon(
-                onPressed: _busy ? null : _undoLastFloor,
-                icon: const Icon(Icons.undo_rounded),
-                label: const Text('UNDO LAST FLOOR LABEL'),
-              ),
-            ],
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: !_trackingInterrupted && !_busy &&
-                      _points.length >= 3
-                  ? _previewInAr : null,
-              icon: const Icon(Icons.view_in_ar_rounded),
-              label: const Text('PREVIEW 3D LINE IN LIVE AR'),
-            ),
-            const SizedBox(height: 5),
-            const Text(
-              'Preview pauses automatically; no separate PAUSE tap. '
-              'Return to mapper to RESUME or SAVE. '
-              'Do not interact with the phone while on the stairs.',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
-            ),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: _busy || _points.length < 2
-                  ? null : _saveAndStop,
-              icon: const Icon(Icons.save_rounded),
-              label: Text(_trackingInterrupted
-                  ? 'END AT LAST TRUSTED POINT & SAVE'
-                  : 'END ROUTE HERE & SAVE'),
-            ),
-            const SizedBox(height: 7),
-            const Text(
-              'The last trusted measured position becomes a named destination. '
-              'Earlier untagged lines stay intact for accurate corridors, '
-              'stairs and future section connections.',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
-            ),
-            if (_trackingInterrupted) ...[
-              const SizedBox(height: 7),
-              const Text(
-                'Tracking does not match the last trusted point. '
-                'Saving preserves only measured data up to that point; '
-                'it never connects an uncertain gap.',
-                style: TextStyle(color: Color(0xFFFFC978), fontSize: 11),
-              ),
-            ],
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: _busy ? null : _discard,
-              icon: const Icon(Icons.delete_outline_rounded),
-              label: const Text('DISCARD EXPERIMENT'),
-            ),
+            OutlinedButton.icon(onPressed: _busy ? null : _startAnotherPath,
+              icon: const Icon(Icons.add_road_rounded),
+              label: const Text('Start new path')),
+            TextButton(onPressed: _busy ? null : () => Navigator.pop(context),
+              child: const Text('Back to campus')),
+          ] else ...[
+            FilledButton.icon(onPressed: _busy ? null : _startRecording,
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: const Text('Start recording')),
           ],
+          if (_busy) const LinearProgressIndicator(),
+          const SizedBox(height: 12),
+          ExpansionTile(
+            title: const Text('Tracking details'),
+            children: [
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                _metric('HEIGHT DELTA', '${height.toStringAsFixed(1)} m'),
+                _metric('SAMPLES', '${_points.length}'),
+                _metric('TRACKING PAUSES', '$_trackingInterruptions'),
+                _metric('POSE JUMPS REJECTED', '$_rejectedJumps'),
+                _metric('AR YAW (REL.)', '${_relativeYawDegrees.toStringAsFixed(0)}°'),
+                if (latestLoopCheck != null) _metric('LAST LOOP GAP',
+                    '${latestLoopCheck.discrepancyMeters.toStringAsFixed(2)} m'),
+                _metric('SAFETY COPY', '$_draftSavedPoints points'),
+              ]),
+              const SizedBox(height: 12),
+              SizedBox(height: 160, child: CustomPaint(
+                painter: _ElevationProfile(points: List.unmodifiable(_points),
+                  floorMarkers: List.unmodifiable(_markers)),
+                child: const SizedBox.expand(),
+              )),
+              const Text('Loop checks report a gap, not a correction. Only check at the original physical start.',
+                style: TextStyle(color: Colors.white60, fontSize: 12)),
+            ],
+          ),
         ],
       ),
     );
