@@ -60,7 +60,7 @@ class _RouteScreenState extends State<RouteScreen> {
       (!widget.requireOfflineCheckpoint ||
           (_anchor?.offlineCheckpointReady == true &&
            _route.nodes.first.id == _anchor!.nodeId &&
-           (!_route.crossesFloors || _route.hasMeasured3DContinuity)));
+           _route.hasMeasured3DContinuity));
 
   @override
   void initState() {
@@ -252,7 +252,11 @@ class _RouteScreenState extends State<RouteScreen> {
               child: Padding(
                 padding: EdgeInsets.all(15),
                 child: Text(
-                  route.crossesFloors && widget.requireOfflineCheckpoint
+                  widget.requireOfflineCheckpoint && !route.hasMeasured3DContinuity
+                      ? 'SECTION JOIN — MAP PREVIEW ONLY. This route crosses an '
+                        'independently aligned section or lacks measured continuity. '
+                        'Live AR is deliberately disabled until field verification.'
+                      : route.crossesFloors && widget.requireOfflineCheckpoint
                       ? _continuousCrossFloorAr
                           ? 'V17 ONE-CAMERA 3D CLIMB: all route edges have '
                             'measured XYZ heights. Scan the saved entrance '
