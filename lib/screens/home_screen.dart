@@ -760,50 +760,32 @@ class _HomeScreenState extends State<HomeScreen> {
           onSemanticNodeTap: _showSemanticNodeActions,
         ),
         const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: venue.anchors.isEmpty
-                ? null
-                : () => _openAnchorQrLibrary(),
-            icon: const Icon(Icons.qr_code_2_rounded),
-            label: Text(
-              venue.anchors.isEmpty
-                  ? 'NO LOCATION QRS YET'
-                  : 'LOCATION QR CODES (${venue.anchors.length})',
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
+        Row(children: [
+          Expanded(child: FilledButton.icon(
             onPressed: _openMapper,
-            icon: const Icon(Icons.view_in_ar_rounded),
-            label: const Text('OPEN CAMPUS 3D MAPPER'),
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          _is3DGraph
-              ? 'ACTIVE 3D CAMPUS MAP: recorded rooms, QR landmarks and '
-                  'stairs are connected. Offline visual alignment must be confirmed at each start.'
-              : 'One mapper for corridors, stairs, rooms, QR landmarks '
-                  'and relative orientation. Publish the finished route '
-                  'from Saved Mappings to make it the active venue.',
-          style: const TextStyle(color: Colors.white54, fontSize: 11),
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
+            icon: const Icon(Icons.add_road_rounded),
+            label: const Text('Record path'),
+          )),
+          const SizedBox(width: 8),
+          Expanded(child: OutlinedButton.icon(
             onPressed: _openSavedMappings,
-            icon: const Icon(Icons.folder_copy_rounded),
-            label: const Text('REVIEW SAVED MAPPINGS'),
+            icon: const Icon(Icons.folder_open_rounded),
+            label: const Text('Saved paths'),
+          )),
+        ]),
+        if (!_is3DGraph)
+          ExpansionTile(
+            title: const Text('Legacy location tools'),
+            children: [
+              ListTile(
+                leading: const Icon(Icons.qr_code_2_rounded),
+                title: const Text('Location QR codes'),
+                onTap: venue.anchors.isEmpty ? null : () => _openAnchorQrLibrary(),
+              ),
+            ],
           ),
-        ),
-
         const SizedBox(height: 18),
+        if (!_is3DGraph) ...[
         Text(
           activeAnchor == null ? 'LOCATION' : 'YOU ARE HERE',
           style: const TextStyle(
@@ -863,9 +845,12 @@ class _HomeScreenState extends State<HomeScreen> {
             activeAnchor == null ? 'SCAN LOCATION' : 'SCAN ANOTHER LOCATION',
           ),
         ),
+        ] else
+          const Text('Choose a saved start and destination. AR confirms your location from the saved physical scene when navigation begins.',
+            style: TextStyle(color: Colors.white60, fontSize: 12)),
         const SizedBox(height: 14),
         Text(
-          _is3DGraph ? 'PLAN ROUTE FROM MAPPED LOCATION' : 'PREVIEW / TEST START',
+          _is3DGraph ? 'START FROM' : 'PREVIEW START',
           style: TextStyle(
             color: Colors.white38,
             fontSize: 10,
@@ -879,7 +864,7 @@ class _HomeScreenState extends State<HomeScreen> {
           initialValue: _startNodeId,
           isExpanded: true,
           decoration: const InputDecoration(
-            prefixIcon: Icon(Icons.science_outlined),
+            prefixIcon: Icon(Icons.my_location_rounded),
           ),
           items: [
             for (final node in startNodes)
