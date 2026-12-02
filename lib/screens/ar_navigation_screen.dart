@@ -333,12 +333,12 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
     // A multi-floor path is safe to attempt ONLY when all edges carry
     // measured XYZ from one 3D recording and a visual checkpoint can
     // restore that recording's yaw and translation before AR is rendered.
-    if (_route.crossesFloors &&
-        (! _route.hasMeasured3DContinuity ||
+    if ((_route.crossesFloors || _anchor?.offlineCheckpointReady == true) &&
+        (!_route.hasMeasured3DContinuity ||
          _anchor?.offlineCheckpointReady != true ||
          _route.nodes.first.id != _anchor!.nodeId)) {
       setState(() {
-        _status = 'V17 SAFETY GATE: This cross-floor route needs continuously '
+        _status = 'SAFETY GATE: Live AR needs continuously '
             'measured XYZ, a saved offline start checkpoint and verified '
             'camera relocalization. No manual alignment across floors.';
         _starting = false;
