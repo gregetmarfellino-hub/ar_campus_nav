@@ -995,7 +995,8 @@ class ArCoreTrackingEngine(
                         isEnabled = false
                         qrPlacementStatusText?.text =
                             "STEP 2/3 • CAPTURE REAL SCENE\nAim straight at a distinctive " +
-                                "door/sign/textured wall. Wait for ARCore to measure it."
+                                "door/sign/textured wall. Smaller tracked patches " +
+                                "are accepted automatically."
                     }
                     else -> {
                         qrPlacementRequested = true
@@ -1384,46 +1385,55 @@ class ArCoreTrackingEngine(
 
         val centerX = view.width * 0.5f
         val centerY = view.height * 0.5f
-        val half = minOf(view.width, view.height) * 0.23f
-
         val centerHit = findPlaneHit(frame, centerX, centerY, null)
             ?: return Pair(
                 null,
-                "NO FLAT SURFACE — aim the center at a textured door, sign, " +
-                    "poster, tiles, or detailed wall and move slowly until " +
-                    "ARCore recognizes the surface.",
+                "NO TRACKED SURFACE — aim at a fixed sign/door with visible " +
+                    "detail. Move the phone slowly SIDEWAYS, then hold steady " +
+                    "and retry. A floating QR alone cannot restore this location.",
             )
         val plane = centerHit.trackable as Plane
 
-        val leftHit = findPlaneHit(frame, centerX - half, centerY, plane)
-        val rightHit = findPlaneHit(frame, centerX + half, centerY, plane)
-        val topHit = findPlaneHit(frame, centerX, centerY - half, plane)
-        val bottomHit = findPlaneHit(frame, centerX, centerY + half, plane)
-
-        if (leftHit == null || rightHit == null || topHit == null || bottomHit == null) {
-            return Pair(
-                null,
-                "KEEP THE SQUARE ON ONE SURFACE — step back a little so the " +
-                    "center reference area fits entirely on the same flat detail.",
-            )
+        // Try smaller real, measured patches when ARCore has only mapped
+        // part of a door or wall. Never synthesize a plane, width or depth.
+        data class Patch(
+            val half: Float,
+            val left: FloatArray,
+            val right: FloatArray,
+            val top: FloatArray,
+            val bottom: FloatArray,
+            val width: Float,
+            val height: Float,
+        )
+        var patch: Patch? = null
+        for (fraction in listOf(0.23f, 0.18f, 0.14f, 0.10f)) {
+            val h = minOf(view.width, view.height) * fraction
+            val l = findPlaneHit(frame, centerX - h, centerY, plane) ?: continue
+            val r = findPlaneHit(frame, centerX + h, centerY, plane) ?: continue
+            val t = findPlaneHit(frame, centerX, centerY - h, plane) ?: continue
+            val d = findPlaneHit(frame, centerX, centerY + h, plane) ?: continue
+            // Ensure the whole image crop belongs to the same tracked plane.
+            if (listOf(-1f to -1f, -1f to 1f, 1f to -1f, 1f to 1f).any {
+                findPlaneHit(frame, centerX + it.first * h,
+                    centerY + it.second * h, plane) == null
+            }) continue
+            val width = vectorDistance(l.hitPose.translation, r.hitPose.translation)
+            val height = vectorDistance(t.hitPose.translation, d.hitPose.translation)
+            if (width !in 0.15f..2.5f || height !in 0.15f..2.5f) continue
+            patch = Patch(h, l.hitPose.translation, r.hitPose.translation,
+                t.hitPose.translation, d.hitPose.translation, width, height)
+            break
         }
-
-        val left = leftHit.hitPose.translation
-        val right = rightHit.hitPose.translation
-        val top = topHit.hitPose.translation
-        val bottom = bottomHit.hitPose.translation
-        val referenceWidthMeters = vectorDistance(left, right)
-        val referenceHeightMeters = vectorDistance(top, bottom)
-
-        if (referenceWidthMeters < 0.15f || referenceWidthMeters > 2.5f ||
-            referenceHeightMeters < 0.15f || referenceHeightMeters > 2.5f
-        ) {
-            return Pair(
-                null,
-                "REFERENCE SIZE LOOKS WRONG — move about 0.5–2 m from the " +
-                    "surface and retry.",
-            )
-        }
+        val measured = patch ?: return Pair(null,
+            "NEED A LARGER TRACKED PATCH — aim at a distinctive flat sign or " +
+                "door, move slightly sideways so ARCore can measure it, then retry.")
+        val half = measured.half
+        val left = measured.left
+        val right = measured.right
+        val top = measured.top
+        val bottom = measured.bottom
+        val referenceWidthMeters = measured.width
+        val referenceHeightMeters = measured.height
 
         val xAxis = normalizeVector(
             floatArrayOf(
@@ -1454,8 +1464,8 @@ class ArCoreTrackingEngine(
         if (toCamera == null || abs(dotVector(yAxis, toCamera)) < 0.94f) {
             return Pair(
                 null,
-                "FACE THE SURFACE STRAIGHT ON — angled shots distort the " +
-                    "reference dimensions. Avoid diagonal captures.",
+                "FACE THE SURFACE STRAIGHT ON — stand opposite the chosen " +
+                    "wall/sign, not diagonally. The image needs a reliable measured scale.",
             )
         }
 
