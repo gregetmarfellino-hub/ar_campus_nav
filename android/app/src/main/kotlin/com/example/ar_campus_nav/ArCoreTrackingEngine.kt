@@ -68,6 +68,7 @@ class ArCoreTrackingEngine(
         val rightMeters: Float,
         val forwardMeters: Float,
         val upMeters: Float = 0f,
+        val checkpointRelativeUp: Float? = null,
         val floor: Int = 1,
         val label: String,
         val semantic: Boolean,
@@ -183,6 +184,7 @@ class ArCoreTrackingEngine(
     // never re-flattened to newly detected planes while climbing stairs.
     private var navigationHeightAware = false
     private var navigationStartCameraLocalUp: Float? = null
+    private var navigationRouteAnchorLocalY: Float? = null
     private var navigationFloorTargetY: Float? = null
     private var navigationFloorVerified = false
     private var navigationForwardX = 0f
@@ -455,6 +457,7 @@ class ArCoreTrackingEngine(
         navigationMode = true
         navigationHeightAware = heightAware
         navigationStartCameraLocalUp = null
+        navigationRouteAnchorLocalY = null
         navigationVerifiedOfflineRequired = requireVerifiedOffline
         navigationDestination = destination
         navigationStartLabel = startLabel
@@ -995,7 +998,8 @@ class ArCoreTrackingEngine(
                         isEnabled = false
                         qrPlacementStatusText?.text =
                             "STEP 2/3 • CAPTURE REAL SCENE\nAim straight at a distinctive " +
-                                "door/sign/textured wall. Wait for ARCore to measure it."
+                                "door/sign/textured wall. Smaller tracked patches " +
+                                "are accepted automatically."
                     }
                     else -> {
                         qrPlacementRequested = true
@@ -1384,46 +1388,55 @@ class ArCoreTrackingEngine(
 
         val centerX = view.width * 0.5f
         val centerY = view.height * 0.5f
-        val half = minOf(view.width, view.height) * 0.23f
-
         val centerHit = findPlaneHit(frame, centerX, centerY, null)
             ?: return Pair(
                 null,
-                "NO FLAT SURFACE — aim the center at a textured door, sign, " +
-                    "poster, tiles, or detailed wall and move slowly until " +
-                    "ARCore recognizes the surface.",
+                "NO TRACKED SURFACE — aim at a fixed sign/door with visible " +
+                    "detail. Move the phone slowly SIDEWAYS, then hold steady " +
+                    "and retry. A floating QR alone cannot restore this location.",
             )
         val plane = centerHit.trackable as Plane
 
-        val leftHit = findPlaneHit(frame, centerX - half, centerY, plane)
-        val rightHit = findPlaneHit(frame, centerX + half, centerY, plane)
-        val topHit = findPlaneHit(frame, centerX, centerY - half, plane)
-        val bottomHit = findPlaneHit(frame, centerX, centerY + half, plane)
-
-        if (leftHit == null || rightHit == null || topHit == null || bottomHit == null) {
-            return Pair(
-                null,
-                "KEEP THE SQUARE ON ONE SURFACE — step back a little so the " +
-                    "center reference area fits entirely on the same flat detail.",
-            )
+        // Try smaller real, measured patches when ARCore has only mapped
+        // part of a door or wall. Never synthesize a plane, width or depth.
+        data class Patch(
+            val half: Float,
+            val left: FloatArray,
+            val right: FloatArray,
+            val top: FloatArray,
+            val bottom: FloatArray,
+            val width: Float,
+            val height: Float,
+        )
+        var patch: Patch? = null
+        for (fraction in listOf(0.23f, 0.18f, 0.14f, 0.10f)) {
+            val h = minOf(view.width, view.height) * fraction
+            val l = findPlaneHit(frame, centerX - h, centerY, plane) ?: continue
+            val r = findPlaneHit(frame, centerX + h, centerY, plane) ?: continue
+            val t = findPlaneHit(frame, centerX, centerY - h, plane) ?: continue
+            val d = findPlaneHit(frame, centerX, centerY + h, plane) ?: continue
+            // Ensure the whole image crop belongs to the same tracked plane.
+            if (listOf(-1f to -1f, -1f to 1f, 1f to -1f, 1f to 1f).any {
+                findPlaneHit(frame, centerX + it.first * h,
+                    centerY + it.second * h, plane) == null
+            }) continue
+            val width = vectorDistance(l.hitPose.translation, r.hitPose.translation)
+            val height = vectorDistance(t.hitPose.translation, d.hitPose.translation)
+            if (width !in 0.15f..2.5f || height !in 0.15f..2.5f) continue
+            patch = Patch(h, l.hitPose.translation, r.hitPose.translation,
+                t.hitPose.translation, d.hitPose.translation, width, height)
+            break
         }
-
-        val left = leftHit.hitPose.translation
-        val right = rightHit.hitPose.translation
-        val top = topHit.hitPose.translation
-        val bottom = bottomHit.hitPose.translation
-        val referenceWidthMeters = vectorDistance(left, right)
-        val referenceHeightMeters = vectorDistance(top, bottom)
-
-        if (referenceWidthMeters < 0.15f || referenceWidthMeters > 2.5f ||
-            referenceHeightMeters < 0.15f || referenceHeightMeters > 2.5f
-        ) {
-            return Pair(
-                null,
-                "REFERENCE SIZE LOOKS WRONG — move about 0.5–2 m from the " +
-                    "surface and retry.",
-            )
-        }
+        val measured = patch ?: return Pair(null,
+            "NEED A LARGER TRACKED PATCH — aim at a distinctive flat sign or " +
+                "door, move slightly sideways so ARCore can measure it, then retry.")
+        val half = measured.half
+        val left = measured.left
+        val right = measured.right
+        val top = measured.top
+        val bottom = measured.bottom
+        val referenceWidthMeters = measured.width
+        val referenceHeightMeters = measured.height
 
         val xAxis = normalizeVector(
             floatArrayOf(
@@ -1454,8 +1467,8 @@ class ArCoreTrackingEngine(
         if (toCamera == null || abs(dotVector(yAxis, toCamera)) < 0.94f) {
             return Pair(
                 null,
-                "FACE THE SURFACE STRAIGHT ON — angled shots distort the " +
-                    "reference dimensions. Avoid diagonal captures.",
+                "FACE THE SURFACE STRAIGHT ON — stand opposite the chosen " +
+                    "wall/sign, not diagonally. The image needs a reliable measured scale.",
             )
         }
 
@@ -2311,17 +2324,35 @@ class ArCoreTrackingEngine(
                 )
 
                 if (worldPoints.isNotEmpty() &&
-                    activeRouteIndex < worldPoints.size
+                    activeRouteIndex < worldPoints.size &&
+                    !navigationPositionUncertain && navigationRouteMismatchSinceNanos == 0L
                 ) {
-                    val userWorldPoint = navigationUserWorldPoint(local)
-
-                    breadcrumbRenderer.draw(
-                        camera,
-                        worldPoints,
-                        activeRouteIndex.coerceAtMost(worldPoints.lastIndex),
-                        userWorldPoint,
-                        if (navigationOfflineEnabled) routeAnchor.pose.translation else null,
-                    )
+                    if (navigationHeightAware) {
+                        // No X-ray view of the entire 100m loop. Show only
+                        // a short upcoming measured section, not other floors.
+                        val first = (activeRouteIndex - 1).coerceAtLeast(0)
+                        var last = activeRouteIndex
+                        var ahead = routeDistance(navigationPoints[first], navigationPoints[last])
+                        while (last < worldPoints.lastIndex && ahead < 8f) {
+                            ahead += routeDistance(navigationPoints[last], navigationPoints[last + 1])
+                            last++
+                        }
+                        breadcrumbRenderer.draw(
+                            camera,
+                            worldPoints.subList(first, last + 1),
+                            activeRouteIndex - first,
+                            null, // no invented straight connector across obstacles
+                            if (first == 0 && navigationOfflineEnabled)
+                                routeAnchor.pose.translation else null,
+                            drawDestination = last == worldPoints.lastIndex,
+                        )
+                    } else {
+                        breadcrumbRenderer.draw(
+                            camera, worldPoints, activeRouteIndex,
+                            navigationUserWorldPoint(local),
+                            if (navigationOfflineEnabled) routeAnchor.pose.translation else null,
+                        )
+                    }
                 }
                 return
             }
@@ -3399,8 +3430,24 @@ class ArCoreTrackingEngine(
         // Camera eye height is NOT the same as the virtual QR's physical
         // height. Use the camera height AT RELOCALIZATION as the zero for
         // subsequent measured stair ascent/descent.
-        navigationStartCameraLocalUp =
-            startPose.inverse().transformPoint(currentCameraPose.translation)[1]
+        val scanLocalUp = startPose.inverse().transformPoint(currentCameraPose.translation)[1]
+        val recordedLocalUp = navigationPoints.firstOrNull()?.checkpointRelativeUp
+            ?.takeIf { it.isFinite() }
+        navigationStartCameraLocalUp = if (navigationHeightAware)
+            recordedLocalUp ?: scanLocalUp else scanLocalUp
+        // A fixed QR-local baseline moves with refinements of the AR anchor.
+        // Prefer a plausible measured floor near the saved entrance; never
+        // use the scan-time phone height to define the whole recorded ribbon
+        // when the checkpoint already contains the recorded camera height.
+        val estimatedLocalFloor = (recordedLocalUp ?: scanLocalUp) - 1.35f
+        val detectedLocalFloor = floorY?.let { it - startPose.ty() }
+        navigationRouteAnchorLocalY = if (navigationHeightAware) {
+            detectedLocalFloor?.takeIf { abs(it - estimatedLocalFloor) <= 0.55f }
+                ?: estimatedLocalFloor
+        } else null
+        logOfflineDiagnostic("HEIGHT_BASELINE",
+            "recordedCameraUp=$recordedLocalUp scanCameraUp=$scanLocalUp " +
+                "floorLocal=$navigationRouteAnchorLocalY detected=$detectedLocalFloor")
 
         // startPose already encodes the recovered world heading. Route basis
         // below is anchor-local; keeping canonical local axes avoids applying
@@ -4255,6 +4302,7 @@ class ArCoreTrackingEngine(
         releaseNavigationAnchor()
         navigationRouteWorldY = null
         navigationStartCameraLocalUp = null
+        navigationRouteAnchorLocalY = null
         // This also runs during startSession AFTER height-aware mode was
         // selected. Do not disable 3D here: that flattened the stair route.
         navigationFloorVerified = false
@@ -4337,7 +4385,8 @@ class ArCoreTrackingEngine(
     private fun navigationUserWorldPoint(local: LocalPosition): FloatArray {
         val anchor = navigationWorldAnchor
             ?: return floatArrayOf(0f, -1.10f, 0f)
-        val routeLocalHeight = navigationRouteWorldY?.let { it - anchor.pose.ty() }
+        val routeLocalHeight = navigationRouteAnchorLocalY
+            ?: navigationRouteWorldY?.let { it - anchor.pose.ty() }
             ?: -1.10f
         val userHeight = if (navigationHeightAware) {
             navigationUserMeasuredUp(local) - navigationPoints.first().upMeters
@@ -4531,9 +4580,13 @@ class ArCoreTrackingEngine(
                 nearestPathDistance = distance
             }
         }
-        val clearlyOffRoute =
+        // The old 6m/12m and 4m/18m gates ignored metre-scale errors
+        // in narrow indoor corridors. Hide suspect 3D guidance immediately.
+        val clearlyOffRoute = if (navigationHeightAware)
+            nearestPathDistance > 1.25f else
             nearestPathDistance > 6f && nextDistance > 12f
-        val progressStuck =
+        val progressStuck = if (navigationHeightAware)
+            currentSegmentDistance > 1.8f else
             currentSegmentDistance > 4f && nextDistance > 18f
         if (!clearlyOffRoute && !progressStuck) {
             navigationRouteMismatchSinceNanos = 0L
@@ -4541,10 +4594,15 @@ class ArCoreTrackingEngine(
         }
         if (navigationRouteMismatchSinceNanos == 0L) {
             navigationRouteMismatchSinceNanos = timestampNanos
-            return false
         }
-        if (timestampNanos - navigationRouteMismatchSinceNanos <
-            navigationRouteMismatchHoldNanos) {
+        val hold = if (navigationHeightAware) 2_000_000_000L
+            else navigationRouteMismatchHoldNanos
+        if (timestampNanos - navigationRouteMismatchSinceNanos < hold) {
+            if (navigationHeightAware) {
+                setNavigationArrowVisible(false)
+                setNavigationHud("POSITION CHECK — route hidden. Stop and hold the camera steady.")
+                return true
+            }
             return false
         }
         navigationPositionUncertain = true
@@ -4584,6 +4642,13 @@ class ArCoreTrackingEngine(
         // radius could skip several future nodes and point the guide sideways.
         // Progress along the CURRENT segment, preserving the recorded order.
         val userUp = navigationUserMeasuredUp(local)
+        val firstTarget = navigationPoints[activeRouteIndex]
+        val initialX = firstTarget.rightMeters - local.right
+        val initialF = firstTarget.forwardMeters - local.forward
+        val initialU = if (navigationHeightAware) firstTarget.upMeters - userUp else 0f
+        if (navigationHeightAware && navigationRouteMismatch(local,
+                sqrt(initialX * initialX + initialF * initialF + initialU * initialU),
+                timestampNanos)) return
         var advanced = 0
         while (activeRouteIndex < navigationPoints.lastIndex && advanced < 6) {
             val previous = navigationPoints[activeRouteIndex - 1]
@@ -4655,7 +4720,7 @@ class ArCoreTrackingEngine(
         val du = if (navigationHeightAware) target.upMeters - userUp else 0f
         val nextDistance = sqrt(dx * dx + df * df + du * du)
 
-        if (navigationRouteMismatch(
+        if (!navigationHeightAware && navigationRouteMismatch(
             local = local,
             nextDistance = nextDistance,
             timestampNanos = timestampNanos,
@@ -4780,7 +4845,8 @@ class ArCoreTrackingEngine(
         if (anchor.trackingState != TrackingState.TRACKING) return emptyList()
 
         val anchorPose = anchor.pose
-        val routeLocalHeight = navigationRouteWorldY?.let { it - anchorPose.ty() }
+        val routeLocalHeight = navigationRouteAnchorLocalY
+            ?: navigationRouteWorldY?.let { it - anchorPose.ty() }
             ?: -1.10f
         val startUp = navigationPoints.firstOrNull()?.upMeters ?: 0f
         return navigationPoints.map { point ->

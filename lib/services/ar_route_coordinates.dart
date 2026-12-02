@@ -25,6 +25,7 @@ class ArRouteCoordinates {
     required double checkpointRightMeters,
     required double checkpointForwardMeters,
     required double checkpointFacingDegrees,
+    double? checkpointUpMeters,
   }) {
     if (nodes.length < 2) return const [];
     for (final value in <double>[
@@ -48,6 +49,8 @@ class ArRouteCoordinates {
           // horizontal floor. Native adds each point's elevation difference
           // to the independently verified walkable ribbon height at start.
           'up': node.upMeters,
+          if (checkpointUpMeters != null && checkpointUpMeters.isFinite)
+            'checkpoint_relative_up': node.upMeters - checkpointUpMeters,
           'floor': node.floor,
           'label': node.label,
           'semantic': node.type != 'path' &&

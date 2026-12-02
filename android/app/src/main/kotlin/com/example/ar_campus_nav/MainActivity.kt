@@ -148,6 +148,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                                 rightMeters = right,
                                 forwardMeters = forward,
                                 upMeters = up ?: 0f,
+                                checkpointRelativeUp = (item["checkpoint_relative_up"] as? Number)?.toFloat(),
                                 floor = floor,
                                 label = item["label"]?.toString() ?: "Route point",
                                 semantic = item["semantic"] as? Boolean ?: false,
