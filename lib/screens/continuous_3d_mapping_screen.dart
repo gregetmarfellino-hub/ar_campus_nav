@@ -68,10 +68,7 @@ class _Continuous3DMappingScreenState
   bool _trackingInterrupted = false;
   int _resumeAfterPoseNanos = 0;
   bool _busy = false;
-  String _message =
-      'Start once at a known corridor on the lower floor. Keep the same '
-      'ARCore session running while you climb and reach the upper floor.';
-  String? _savedId;
+  String _message = 'Start at the beginning of the path you want to record.';
   // Every recording has a stable ID. Periodic local drafts are overwritten by
   // the final saved route, so a crash never creates dozens of orphan files.
   String? _recordingId;
@@ -330,7 +327,6 @@ class _Continuous3DMappingScreenState
       _floor = _startFloor;
       _trackingInterruptions = 0;
       _rejectedJumps = 0;
-      _savedId = null;
       _finishedSession = null;
       _resumeAfterPoseNanos = 0;
       _pose = const ArPose(tracking: 'STOPPED');
@@ -854,7 +850,6 @@ class _Continuous3DMappingScreenState
         _paused = false;
         _automaticRecoveryPending = false;
         _trackingInterrupted = false;
-        _savedId = session.id;
         _finishedSession = session;
         _message = 'Saved offline. '
             '${analysis.pathMeters.toStringAsFixed(1)} m path, '
