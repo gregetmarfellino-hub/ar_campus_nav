@@ -67,6 +67,8 @@ class _Continuous3DMappingScreenState
   bool _paused = false;
   bool _trackingInterrupted = false;
   int _resumeAfterPoseNanos = 0;
+  bool _restartEmptyStartAfterEntrance = false;
+  MappingPoint? _emptyStartRecoveryPose;
   bool _busy = false;
   String _message = 'Start at the beginning of the path you want to record.';
   // Every recording has a stable ID. Periodic local drafts are overwritten by
@@ -138,6 +140,10 @@ class _Continuous3DMappingScreenState
     if (!mounted || !_arStarted) return;
     final real = pose.isTracking && pose.timestampNanos > 0;
     if (!real) {
+      if (_restartEmptyStartAfterEntrance) {
+        _recoverySamples = 0;
+        _emptyStartRecoveryPose = null;
+      }
       if (_recording && !_trackingInterrupted &&
           pose.tracking == 'PAUSED') {
         _trackingInterruptions++;
@@ -165,8 +171,8 @@ class _Continuous3DMappingScreenState
           ..add(_pointFrom(pose));
         _markers.clear();
         _message =
-            'RECORDING 3D. Keep walking naturally through the real staircase '
-            'without closing this screen. No QR, no floor reset.';
+            'Walk to record the path. Add an entrance at a fixed sign or '
+            'door whenever needed. You can record without an entrance.';
       }
       _refresh(force: _recording);
       return;
@@ -178,7 +184,38 @@ class _Continuous3DMappingScreenState
       _refresh();
       return;
     }
+    // A cancelled entrance at the beginning must not strand an empty route.
+    // Replace only an unsaved, unmarked initial sketch, not any real path.
+    // ARCore's existing XYZ coordinate frame is unchanged.
+    if (_restartEmptyStartAfterEntrance) {
+      if (pose.timestampNanos <= _resumeAfterPoseNanos) return;
+      final next = _pointFrom(pose);
+      final previous = _emptyStartRecoveryPose;
+      if (previous == null || _distance(previous, next) > 0.15) {
+        _emptyStartRecoveryPose = next;
+        _recoverySamples = 1;
+      } else {
+        _recoverySamples++;
+      }
+      if (_recoverySamples >= 6) {
+        _points
+          ..clear()
+          ..add(next);
+        _restartEmptyStartAfterEntrance = false;
+        _emptyStartRecoveryPose = null;
+        _trackingInterrupted = false;
+        _automaticRecoveryPending = false;
+        _recoverySamples = 0;
+        _paused = false;
+        _message = 'Ready. Walk to record your path, or add an entrance at a fixed sign.';
+        _refresh(force: true);
+      } else {
+        _refresh();
+      }
+      return;
+    }
     if (_trackingInterrupted) {
+      if (pose.timestampNanos <= _resumeAfterPoseNanos) return;
       final gap = _points.isEmpty
           ? double.infinity
           : _distance(_points.last, _pointFrom(pose));
@@ -329,6 +366,8 @@ class _Continuous3DMappingScreenState
       _rejectedJumps = 0;
       _finishedSession = null;
       _resumeAfterPoseNanos = 0;
+      _restartEmptyStartAfterEntrance = false;
+      _emptyStartRecoveryPose = null;
       _pose = const ArPose(tracking: 'STOPPED');
       _recordingStartedAt = DateTime.now();
       _recordingId =
@@ -374,7 +413,7 @@ class _Continuous3DMappingScreenState
   }
 
   void _togglePause() {
-    if (!_recording || _busy) return;
+    if (!_recording || _busy || _restartEmptyStartAfterEntrance) return;
     if (!_paused) {
       setState(() {
         _paused = true;
@@ -536,6 +575,14 @@ class _Continuous3DMappingScreenState
       return;
     }
 
+    final wasPaused = _paused;
+    // No saved route or marker depends on this tiny initial sketch yet.
+    final emptyStart = _markers.isEmpty && _points.length <= 3 &&
+        _draftSavedPoints == 0 && !_draftSaving &&
+        List.generate(_points.length - 1,
+          (i) => _distance(_points[i], _points[i + 1]))
+            .fold<double>(0, (sum, d) => sum + d) <= 0.30;
+
     // Any entrance on any mapped floor; never reset the original XYZ basis.
     final linkedPoint = _points.last;
     final linkedIndex = _points.length - 1;
@@ -617,10 +664,16 @@ class _Continuous3DMappingScreenState
         setState(() {
           _busy = false;
           _paused = true;
-          _automaticRecoveryPending = false;
           _resumeAfterPoseNanos = _pose.timestampNanos;
-          _message = '$message Path is PAUSED. Return to the last mapped '
-              'point and press RESUME after tracking updates.';
+          _recoverySamples = 0;
+          _restartEmptyStartAfterEntrance = !stored && emptyStart;
+          _emptyStartRecoveryPose = null;
+          _automaticRecoveryPending = !wasPaused && !_restartEmptyStartAfterEntrance;
+          // Real routes continue using the existing proximity-checked recovery.
+          _trackingInterrupted = true;
+          _message = _restartEmptyStartAfterEntrance
+              ? 'Entrance not saved. Hold steady; the empty path will restart here.'
+              : '$message Return to the last mapped point to resume safely.';
         });
         if (stored) _autoSaveDraft(force: true);
       }
@@ -970,7 +1023,8 @@ class _Continuous3DMappingScreenState
         : LoopClosureDiagnostics.measure(
             points: _points, pointIndex: loopMarkers.last.pointIndex,
           );
-    final status = _trackingInterrupted ? 'Tracking uncertain'
+    final status = _restartEmptyStartAfterEntrance ? 'Getting ready'
+        : _trackingInterrupted ? 'Tracking uncertain'
         : _paused ? 'Paused' : _recording ? 'Recording'
         : _starting ? 'Starting camera' : _finishedSession != null ? 'Saved' : 'Ready';
     final canMark = _recording && !_busy && !_paused && !_trackingInterrupted;
@@ -1075,7 +1129,9 @@ class _Continuous3DMappingScreenState
             ]),
             const SizedBox(height: 8),
             Text(_trackingInterrupted
-              ? 'Finish saves only the last trusted path.'
+              ? (_restartEmptyStartAfterEntrance
+                  ? 'Hold steady. No route has been lost.'
+                  : 'Finish saves only the last trusted path.')
               : _paused
                 ? 'Resume only near the last point, or finish and start a separate path.'
                 : 'Use the floor menu at stair landings. Finish whenever this section is complete.',
