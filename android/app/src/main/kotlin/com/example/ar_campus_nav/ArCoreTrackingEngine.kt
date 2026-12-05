@@ -127,6 +127,8 @@ class ArCoreTrackingEngine(
     private var qrPlacementLocked = false
     private var qrPlacementLockedPayload: Map<String, Any>? = null
     @Volatile private var offlineReferenceCaptureRequested = false
+    @Volatile private var offlineCaptureDeadlineMs = 0L
+    private var offlineCaptureLastAttemptMs = 0L
     private var offlineReferenceCaptured = false
     @Volatile private var offlineExtraCaptureRequested = false
     private var offlineExtraReferenceCaptured = false
@@ -815,6 +817,8 @@ class ArCoreTrackingEngine(
         qrPlacementLocked = false
         qrPlacementLockedPayload = null
         offlineReferenceCaptureRequested = false
+        offlineCaptureDeadlineMs = 0L
+        offlineCaptureLastAttemptMs = 0L
         offlineReferenceCaptured = false
         offlineExtraCaptureRequested = false
         offlineExtraReferenceCaptured = false
@@ -1002,12 +1006,14 @@ class ArCoreTrackingEngine(
                         }
                     }
                     qrPlacementLocked -> {
+                        if (offlineReferenceCaptureRequested) return@setOnClickListener
+                        offlineCaptureDeadlineMs = SystemClock.elapsedRealtime() + 5000L
                         offlineReferenceCaptureRequested = true
                         isEnabled = false
+                        text = "SCANNING…"
                         qrPlacementStatusText?.text =
-                            "STEP 2/3 • CAPTURE REAL SCENE\nAim straight at a distinctive " +
-                                "door/sign/textured wall. Smaller tracked patches " +
-                                "are accepted automatically."
+                            "Aim at a fixed sign or door near the center. " +
+                                "Move slowly sideways; we will save a measured view automatically."
                     }
                     else -> {
                         qrPlacementRequested = true
@@ -1167,12 +1173,26 @@ class ArCoreTrackingEngine(
             }
 
             if (offlineReferenceCaptureRequested) {
-                offlineReferenceCaptureRequested = false
+                val now = SystemClock.elapsedRealtime()
+                if (now - offlineCaptureLastAttemptMs < 400L) return
+                offlineCaptureLastAttemptMs = now
                 val capture = captureOfflineStartReference(
                     frame = frame,
                     currentPose = currentPose,
                 )
+                if (!qrPlacementMode) return
+                if (capture.first == null && now < offlineCaptureDeadlineMs) {
+                    mainHandler.post {
+                        if (qrPlacementMode && offlineReferenceCaptureRequested) {
+                            qrPlacementButton?.isEnabled = false
+                            qrPlacementStatusText?.text = capture.second ?: "Scanning the start area…"
+                        }
+                    }
+                    return
+                }
+                offlineReferenceCaptureRequested = false
                 mainHandler.post {
+                    if (!qrPlacementMode) return@post
                     val button = qrPlacementButton
                     button?.isEnabled = true
                     if (capture.first != null) {
@@ -1181,8 +1201,8 @@ class ArCoreTrackingEngine(
                         offlineReferenceCaptured = true
                         qrPlacementStatusText?.text =
                             if (qrPlacementPreserveFrame) {
-                                "STEP 3/3 • SCENE SAVED\nTap SAVE CHECKPOINT. " +
-                                    "You can optionally capture a second view first."
+                                "START AREA SAVED — tap SAVE CHECKPOINT. " +
+                                    "You can optionally capture a second view."
                             } else {
                                 "START AREA SAVED — this route now carries its own " +
                                     "offline visual reference. Tap START RECORDING."
@@ -1193,7 +1213,7 @@ class ArCoreTrackingEngine(
                     } else {
                         qrPlacementStatusText?.text =
                             capture.second ?: "Could not capture start area. Try again."
-                        button?.text = "SAVE START AREA"
+                        button?.text = "RETRY START AREA"
                     }
                 }
             }
@@ -1372,8 +1392,8 @@ class ArCoreTrackingEngine(
                 (if (qrPlacementPreserveFrame)
                     "STEP 2/3 • QR LOCKED\nYour route XYZ is unchanged. "
                  else "START LOCKED — the QR is fixed. ") +
-                    "Aim at a distinctive, TRACKED flat door/sign/wall " +
-                    "and tap SAVE START AREA."
+                    "Aim at a fixed sign or detailed door (not a movable object), " +
+                    "then tap SAVE START AREA. The virtual QR can stay where it is."
             qrPlacementButton?.text = "SAVE START AREA"
             qrPlacementDistanceRow?.visibility = android.view.View.GONE
             qrPlacementSnapButton?.visibility = android.view.View.GONE
@@ -1396,12 +1416,42 @@ class ArCoreTrackingEngine(
 
         val centerX = view.width * 0.5f
         val centerY = view.height * 0.5f
+        val offset = minOf(view.width, view.height) * 0.18f
+        // Search the central region, not just one exact ray. Each candidate
+        // still needs a real measured patch and a usable recognition image.
+        val candidates = listOf(
+            centerX to centerY,
+            (centerX - offset) to centerY,
+            (centerX + offset) to centerY,
+            centerX to (centerY - offset),
+            centerX to (centerY + offset),
+        )
+        var bestError: String? = null
+        for ((x, y) in candidates) {
+            val result = captureMeasuredReferenceAt(
+                frame, currentPose, view, startAnchor, x, y,
+            )
+            if (result.first != null) return result
+            if (bestError == null || bestError.startsWith("NO TRACKED SURFACE")) {
+                bestError = result.second
+            }
+        }
+        return Pair(null, bestError ?: "No usable fixed surface. Try a detailed door or sign.")
+    }
+
+    private fun captureMeasuredReferenceAt(
+        frame: Frame,
+        currentPose: Pose,
+        view: GLSurfaceView,
+        startAnchor: Anchor,
+        centerX: Float,
+        centerY: Float,
+    ): Pair<Map<String, Any>?, String?> {
         val centerHit = findPlaneHit(frame, centerX, centerY, null)
             ?: return Pair(
                 null,
-                "NO TRACKED SURFACE — aim at a fixed sign/door with visible " +
-                    "detail. Move the phone slowly SIDEWAYS, then hold steady " +
-                    "and retry. A floating QR alone cannot restore this location.",
+                "NO TRACKED SURFACE — slowly move sideways toward a fixed " +
+                    "sign or detailed door. A floating QR alone cannot restore this location.",
             )
         val plane = centerHit.trackable as Plane
 
@@ -1491,6 +1541,8 @@ class ArCoreTrackingEngine(
         val bitmap = try {
             captureReferenceBitmap(
                 frame = frame,
+                centerViewX = centerX / view.width.toFloat(),
+                centerViewY = centerY / view.height.toFloat(),
                 halfViewX = half / view.width.toFloat(),
                 halfViewY = half / view.height.toFloat(),
                 physicalAspect =
@@ -1577,6 +1629,8 @@ class ArCoreTrackingEngine(
     @Throws(NotYetAvailableException::class)
     private fun captureReferenceBitmap(
         frame: Frame,
+        centerViewX: Float,
+        centerViewY: Float,
         halfViewX: Float,
         halfViewY: Float,
         physicalAspect: Float,
@@ -1594,10 +1648,10 @@ class ArCoreTrackingEngine(
                 .apply {
                 put(
                     floatArrayOf(
-                        0.5f - halfViewX, 0.5f - halfViewY,
-                        0.5f + halfViewX, 0.5f - halfViewY,
-                        0.5f + halfViewX, 0.5f + halfViewY,
-                        0.5f - halfViewX, 0.5f + halfViewY,
+                        centerViewX - halfViewX, centerViewY - halfViewY,
+                        centerViewX + halfViewX, centerViewY - halfViewY,
+                        centerViewX + halfViewX, centerViewY + halfViewY,
+                        centerViewX - halfViewX, centerViewY + halfViewY,
                     ),
                 )
                 rewind()
@@ -1723,7 +1777,7 @@ class ArCoreTrackingEngine(
 
         mainHandler.post {
             if (!qrPlacementMode) return@post
-            qrPlacementButton?.isEnabled = ready
+            qrPlacementButton?.isEnabled = ready && !offlineReferenceCaptureRequested
             qrPlacementStatusText?.text = message
         }
     }
@@ -1774,6 +1828,8 @@ class ArCoreTrackingEngine(
         qrPlacementLocked = false
         qrPlacementLockedPayload = null
         offlineReferenceCaptureRequested = false
+        offlineCaptureDeadlineMs = 0L
+        offlineCaptureLastAttemptMs = 0L
         offlineReferenceCaptured = false
         offlineExtraCaptureRequested = false
         offlineExtraReferenceCaptured = false
