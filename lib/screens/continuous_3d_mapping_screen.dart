@@ -584,8 +584,8 @@ class _Continuous3DMappingScreenState
             .fold<double>(0, (sum, d) => sum + d) <= 0.30;
 
     // Any entrance on any mapped floor; never reset the original XYZ basis.
-    final linkedPoint = _points.last;
-    final linkedIndex = _points.length - 1;
+    var linkedPoint = _points.last;
+    var linkedIndex = _points.length - 1;
     final checkpointNumber = _markers.where((m) => m.type == 'anchor').length + 1;
     final defaultLabel = checkpointNumber == 1
         ? 'Main Entrance'
@@ -594,8 +594,8 @@ class _Continuous3DMappingScreenState
       _paused = true;
       _automaticRecoveryPending = false;
       _busy = true;
-      _message = 'OPENING VIRTUAL QR CAMERA — place the QR first, then '
-          'capture a distinctive wall/sign reference. No name required.';
+      _message = 'Aim at a permanent room sign or door and scan. '
+          'The app places the QR automatically.';
     });
     var stored = false;
     var message = 'Virtual QR placement cancelled; original 3D path intact.';
@@ -604,8 +604,8 @@ class _Continuous3DMappingScreenState
       final qr = await _renderCheckpointQr(id);
       if (!mounted || !_recording) return;
 
-      // Native V10 PLACE QR HERE → SAVE START AREA flow.
-      // V14 keeps the V11 world frame unchanged for each new checkpoint.
+      // The scene-first native flow measures a real landmark and places
+      // a virtual QR on it, preserving the existing XYZ frame.
       final placement = await _ar.placeVisualQrAnchor(
         qrPng: qr,
         widthMeters: VisualAnchorSpec.qrWidthMeters,
@@ -627,7 +627,27 @@ class _Continuous3DMappingScreenState
       // The native AR camera has closed before this optional naming step.
       final label = await _nameOfflineCheckpoint(defaultLabel);
       if (!mounted || !_recording) return;
-      setState(() => _markers.add(MappingMarker(
+      setState(() {
+        // At an empty start, scanning may require a small step sideways.
+        // Link the first entrance to the actual measured scan position,
+        // rather than forcing a walk back to an arbitrary empty sketch.
+        final right = placement.captureCameraRightMeters;
+        final forward = placement.captureCameraForwardMeters;
+        final up = placement.captureCameraUpMeters;
+        final time = placement.captureCameraTimestampMs;
+        if (emptyStart && right != null && right.isFinite &&
+            forward != null && forward.isFinite && up != null &&
+            up.isFinite && time != null && time > 0) {
+          linkedPoint = MappingPoint(
+            xMeters: right, yMeters: forward, upMeters: up,
+            headingDegrees: 0, stepIndex: 0, timestampMs: time,
+          );
+          linkedIndex = 0;
+          _points
+            ..clear()
+            ..add(linkedPoint);
+        }
+        _markers.add(MappingMarker(
         id: id,
         label: label,
         type: 'anchor',
@@ -650,10 +670,10 @@ class _Continuous3DMappingScreenState
         offlineVisualStartForwardY: placement.offlineStartForwardY,
         offlineVisualStartForwardZ: placement.offlineStartForwardZ,
         offlineExtraReferenceJson: placement.offlineExtraReferenceJson,
-      )));
+        ));
+      });
       stored = true;
-      message = '$label: virtual QR + offline visual reference SAVED. '
-          'Continuous XYZ origin never changed.';
+      message = '$label saved. Your measured map coordinates are unchanged.';
     } catch (error) {
       message = 'COULD NOT OPEN/SAVE VIRTUAL QR: $error. '
           'The existing route remains unchanged.';
