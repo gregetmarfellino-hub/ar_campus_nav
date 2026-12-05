@@ -114,6 +114,7 @@ class ArCoreTrackingEngine(
     private var qrPlacementDistanceText: TextView? = null
     private var qrPlacementDistanceRow: View? = null
     private var qrPlacementSnapButton: Button? = null
+    private var qrPlacementAimView: TextView? = null
     @Volatile private var qrPlacementSnapToSurface = true
     private var qrPlacementButton: Button? = null
     private var qrPlacementExtraButton: Button? = null
@@ -865,9 +866,8 @@ class ArCoreTrackingEngine(
 
         val status = TextView(activity).apply {
             text = if (qrPlacementPreserveFrame) {
-                "STEP 1/3 • PLACE VIRTUAL QR\nThe live QR preview is visible " +
-                    "without a tracked plane. Adjust distance or enable " +
-                    "surface snap. Tap PLACE QR HERE to lock it."
+                "ADD ENTRANCE — aim at a permanent room sign or detailed door. " +
+                    "Tap SCAN ENTRANCE and move slowly sideways."
             } else {
                 "PLACE QR ON A SURFACE\nMove slowly and aim at a detailed wall " +
                     "or floor. Place the QR when its preview appears."
@@ -890,8 +890,21 @@ class ArCoreTrackingEngine(
             },
         )
 
+        if (qrPlacementPreserveFrame) {
+            val aim = TextView(activity).apply {
+                text = "+"
+                textSize = 36f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setShadowLayer(3f, 0f, 0f, Color.BLACK)
+            }
+            qrPlacementAimView = aim
+            overlay.addView(aim, FrameLayout.LayoutParams(dp(56), dp(56)).apply {
+                gravity = Gravity.CENTER
+            })
+        }
         val distanceRow = LinearLayout(activity).apply {
-            visibility = if (qrPlacementSnapToSurface) View.GONE else View.VISIBLE
+            visibility = if (qrPlacementPreserveFrame || qrPlacementSnapToSurface) View.GONE else View.VISIBLE
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = roundedBackground(0xB8000000.toInt(), dp(22).toFloat())
@@ -946,6 +959,7 @@ class ArCoreTrackingEngine(
         )
 
         val snap = Button(activity).apply {
+            visibility = if (qrPlacementPreserveFrame) View.GONE else View.VISIBLE
             text = if (qrPlacementSnapToSurface) "SNAP TO SURFACE: ON"
                 else "SNAP TO SURFACE: OFF"
             textSize = 13f
@@ -994,7 +1008,7 @@ class ArCoreTrackingEngine(
 
         val place = Button(activity).apply {
             isEnabled = false
-            text = "PLACE QR HERE"
+            text = if (qrPlacementPreserveFrame) "SCAN ENTRANCE" else "PLACE QR HERE"
             textSize = 15f
             setTextColor(Color.BLACK)
             background = roundedBackground(0xFF3DDC97.toInt(), dp(24).toFloat())
@@ -1005,7 +1019,7 @@ class ArCoreTrackingEngine(
                             finishQrPlacement(qrPlacementLockedPayload)
                         }
                     }
-                    qrPlacementLocked -> {
+                    qrPlacementLocked || qrPlacementPreserveFrame -> {
                         if (offlineReferenceCaptureRequested) return@setOnClickListener
                         offlineCaptureDeadlineMs = SystemClock.elapsedRealtime() + 5000L
                         offlineReferenceCaptureRequested = true
@@ -1112,6 +1126,10 @@ class ArCoreTrackingEngine(
         currentPose: Pose,
         camera: com.google.ar.core.Camera,
     ) {
+        if (qrPlacementPreserveFrame && !qrPlacementLocked) {
+            handleSceneFirstEntrance(frame, currentPose)
+            return
+        }
         if (qrPlacementLocked) {
             val anchorReady = (if (qrPlacementPreserveFrame) qrCheckpointWorldAnchor
                 else mappingStartWorldAnchor)?.trackingState == TrackingState.TRACKING
@@ -1131,7 +1149,7 @@ class ArCoreTrackingEngine(
                     // JSON is easy to serialize in the venue package, and
                     // remains optional for routes authored by the V1 mapper.
                     val extraJson = JSONObject()
-                    val values = capture.first!!
+                    val values = capture.first!!.payload
                     val pngBytes = values["offline_reference_png"] as ByteArray
                     extraJson.put(
                         "png_b64",
@@ -1197,7 +1215,7 @@ class ArCoreTrackingEngine(
                     button?.isEnabled = true
                     if (capture.first != null) {
                         qrPlacementLockedPayload =
-                            (qrPlacementLockedPayload ?: emptyMap()) + capture.first!!
+                            (qrPlacementLockedPayload ?: emptyMap()) + capture.first!!.payload
                         offlineReferenceCaptured = true
                         qrPlacementStatusText?.text =
                             if (qrPlacementPreserveFrame) {
@@ -1400,15 +1418,87 @@ class ArCoreTrackingEngine(
         }
     }
 
+    // The current mapper scans a physical landmark first. No arbitrary
+    // depth, floating QR, or coordinate reset is needed before capture.
+    private fun handleSceneFirstEntrance(frame: Frame, currentPose: Pose) {
+        setQrPlacementTrackingReady(
+            true, "Aim at a permanent sign or detailed door; tap SCAN ENTRANCE.",
+        )
+        if (!offlineReferenceCaptureRequested) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - offlineCaptureLastAttemptMs < 400L) return
+        offlineCaptureLastAttemptMs = now
+        val completion = qrPlacementCompletion ?: return
+        val result = captureOfflineStartReference(frame, currentPose, autoPlace = true)
+        if (!qrPlacementMode || qrPlacementCompletion !== completion) return
+        val capture = result.first
+        val pose = capture?.markerPose
+        if (capture != null && pose != null) {
+            val newAnchor = try {
+                session?.createAnchor(pose)
+            } catch (_: Exception) {
+                null
+            }
+            if (newAnchor != null) {
+                if (!qrPlacementMode || qrPlacementCompletion !== completion) {
+                    newAnchor.detach()
+                    return
+                }
+                qrCheckpointWorldAnchor?.detach()
+                qrCheckpointWorldAnchor = newAnchor
+                val cameraLocal = trackingLocalPosition(currentPose)
+                qrPlacementLockedPayload = capture.payload + mapOf(
+                    "capture_camera_right_m" to cameraLocal.right.toDouble(),
+                    "capture_camera_forward_m" to cameraLocal.forward.toDouble(),
+                    "capture_camera_up_m" to cameraLocal.up.toDouble(),
+                    "capture_camera_timestamp_ms" to frame.timestamp / 1_000_000L,
+                )
+                offlineReferenceCaptured = true
+                offlineReferenceCaptureRequested = false
+                qrPlacementLocked = true
+                mainHandler.post {
+                    if (!qrPlacementMode || qrPlacementCompletion !== completion) return@post
+                    qrPlacementAimView?.visibility = View.GONE
+                    qrPlacementButton?.text = "SAVE CHECKPOINT"
+                    qrPlacementButton?.isEnabled = newAnchor.trackingState == TrackingState.TRACKING
+                    qrPlacementExtraButton?.visibility = View.VISIBLE
+                    qrPlacementStatusText?.text =
+                        "ENTRANCE FOUND — QR placed automatically. Tap SAVE CHECKPOINT."
+                }
+                // Force the normal locked-frame readiness update on the next
+                // frame (an anchor can initially be PAUSED).
+                qrPlacementTrackingReady = false
+                return
+            }
+        }
+        val retrying = now < offlineCaptureDeadlineMs
+        if (!retrying) offlineReferenceCaptureRequested = false
+        mainHandler.post {
+            if (!qrPlacementMode || qrPlacementCompletion !== completion) return@post
+            qrPlacementButton?.isEnabled = !retrying
+            qrPlacementButton?.text = if (retrying) "SCANNING…" else "SCAN ENTRANCE"
+            qrPlacementStatusText?.text = result.second
+                ?: "Hold steady near the sign and retry."
+        }
+    }
+
+    private data class OfflineReferenceCapture(
+        val payload: Map<String, Any>,
+        val markerPose: Pose? = null,
+    )
+
     private fun captureOfflineStartReference(
         frame: Frame,
         currentPose: Pose,
-    ): Pair<Map<String, Any>?, String?> {
+        autoPlace: Boolean = false,
+    ): Pair<OfflineReferenceCapture?, String?> {
         val view = surfaceView
             ?: return Pair(null, "AR view is not ready. Try again.")
-        val startAnchor = (if (qrPlacementPreserveFrame) qrCheckpointWorldAnchor
-            else mappingStartWorldAnchor)
-            ?: return Pair(null, "Visual checkpoint anchor is missing. Re-place it.")
+        val startAnchor = if (qrPlacementPreserveFrame) qrCheckpointWorldAnchor
+            else mappingStartWorldAnchor
+        if (startAnchor == null && !autoPlace) {
+            return Pair(null, "Visual checkpoint anchor is missing. Try again.")
+        }
 
         if (view.width < 100 || view.height < 100) {
             return Pair(null, "AR view is still sizing. Hold steady and retry.")
@@ -1443,10 +1533,10 @@ class ArCoreTrackingEngine(
         frame: Frame,
         currentPose: Pose,
         view: GLSurfaceView,
-        startAnchor: Anchor,
+        startAnchor: Anchor?,
         centerX: Float,
         centerY: Float,
-    ): Pair<Map<String, Any>?, String?> {
+    ): Pair<OfflineReferenceCapture?, String?> {
         val centerHit = findPlaneHit(frame, centerX, centerY, null)
             ?: return Pair(
                 null,
@@ -1454,6 +1544,12 @@ class ArCoreTrackingEngine(
                     "sign or detailed door. A floating QR alone cannot restore this location.",
             )
         val plane = centerHit.trackable as Plane
+        if (startAnchor == null && plane.type != Plane.Type.VERTICAL) {
+            return Pair(null, "Aim at a permanent vertical sign or door, not the floor.")
+        }
+        if (startAnchor == null && centerHit.distance !in 0.40f..3.0f) {
+            return Pair(null, "Move closer to the sign, about one meter away.")
+        }
 
         // Try smaller real, measured patches when ARCore has only mapped
         // part of a door or wall. Never synthesize a plane, width or depth.
@@ -1571,6 +1667,24 @@ class ArCoreTrackingEngine(
             )
         }
 
+        // Use the same feature registration algorithm that navigation will
+        // use, without configuring or resetting the live mapping session.
+        val activeSession = session
+        if (activeSession == null) {
+            bitmap.recycle()
+            return Pair(null, "Camera session is unavailable.")
+        }
+        try {
+            val validationDatabase = AugmentedImageDatabase(activeSession)
+            validationDatabase.addImage("entrance_quality_check", bitmap, referenceWidthMeters)
+        } catch (_: com.google.ar.core.exceptions.ImageInsufficientQualityException) {
+            bitmap.recycle()
+            return Pair(null, "ARCore cannot recognize enough detail. Try a sign with text or a logo.")
+        } catch (_: Exception) {
+            bitmap.recycle()
+            return Pair(null, "Could not verify the image. Hold steady and try again.")
+        }
+
         val png = ByteArrayOutputStream().use { stream ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
             stream.toByteArray()
@@ -1578,7 +1692,24 @@ class ArCoreTrackingEngine(
         bitmap.recycle()
 
         val referenceCenter = centerHit.hitPose.translation
-        val startPosition = startAnchor.pose.translation
+        val autoMarkerPose = if (startAnchor == null) {
+            // Match the measured vertical surface, facing the mapper. The
+            // two-centimeter offset prevents drawing inside the wall.
+            val outward = if (dotVector(planeNormalRaw, toCamera) >= 0f) 1f else -1f
+            val horizontal = sqrt(planeNormalRaw[0] * planeNormalRaw[0] +
+                planeNormalRaw[2] * planeNormalRaw[2])
+            if (horizontal < 0.1f) return Pair(null, "Choose a vertical surface.")
+            val fx = planeNormalRaw[0] * outward / horizontal
+            val fz = planeNormalRaw[2] * outward / horizontal
+            horizontalPoseFromForward(
+                floatArrayOf(referenceCenter[0] + fx * 0.02f,
+                    referenceCenter[1], referenceCenter[2] + fz * 0.02f),
+                fx, fz,
+            )
+        } else null
+        val startPose = startAnchor?.pose ?: autoMarkerPose
+            ?: return Pair(null, "Could not place the checkpoint.")
+        val startPosition = startPose.translation
         val startDelta = floatArrayOf(
             startPosition[0] - referenceCenter[0],
             startPosition[1] - referenceCenter[1],
@@ -1589,10 +1720,10 @@ class ArCoreTrackingEngine(
         // initial trackingForwardX/Z snapshot captured when QR was placed.
         // Otherwise the visual-reference -> start transform can disagree
         // with the QR's actual stabilized orientation by several degrees.
-        val startForwardWorld = startAnchor.pose.getTransformedAxis(2, -1f)
+        val startForwardWorld = startPose.getTransformedAxis(2, -1f)
 
         return Pair(
-            mapOf(
+            OfflineReferenceCapture(mapOf(
                 "offline_reference_png" to png,
                 "offline_reference_width_m" to referenceWidthMeters.toDouble(),
                 "offline_start_offset_x" to dotVector(startDelta, xAxis).toDouble(),
@@ -1605,7 +1736,7 @@ class ArCoreTrackingEngine(
                 "offline_start_forward_z" to
                     dotVector(startForwardWorld, zAxis).toDouble(),
                 "offline_reference_quality" to quality,
-            ),
+            ), markerPose = autoMarkerPose),
             null,
         )
     }
@@ -1766,7 +1897,9 @@ class ArCoreTrackingEngine(
     private fun setQrPlacementTrackingReady(
         ready: Boolean,
         message: String = if (ready) {
-            "TRACKING RECOVERED — continue saving the start area."
+            if (qrPlacementLocked && offlineReferenceCaptured)
+                "ENTRANCE READY — tap SAVE CHECKPOINT."
+            else "TRACKING RECOVERED — continue saving the start area."
         } else {
             "TRACKING PAUSED — move slowly until the placed surface is tracked again."
         },
@@ -1847,6 +1980,7 @@ class ArCoreTrackingEngine(
             val overlay = qrPlacementOverlay
             qrPlacementOverlay = null
             qrPlacementStatusText = null
+            qrPlacementAimView = null
             qrPlacementDistanceText = null
             qrPlacementButton = null
             (overlay?.parent as? ViewGroup)?.removeView(overlay)
@@ -1951,6 +2085,7 @@ class ArCoreTrackingEngine(
         mappingVisualOverlay = null
         mappingVisualStatusText = null
         qrPlacementStatusText = null
+        qrPlacementAimView = null
         qrPlacementDistanceText = null
         qrPlacementDistanceRow = null
         qrPlacementSnapButton = null
