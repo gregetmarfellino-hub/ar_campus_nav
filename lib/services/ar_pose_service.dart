@@ -89,6 +89,10 @@ class VisualQrPlacement {
     this.offlineStartForwardY,
     this.offlineStartForwardZ,
     this.offlineExtraReferenceJson,
+    this.captureCameraRightMeters,
+    this.captureCameraForwardMeters,
+    this.captureCameraUpMeters,
+    this.captureCameraTimestampMs,
   });
 
   final double rightMeters;
@@ -104,6 +108,10 @@ class VisualQrPlacement {
   final double? offlineStartForwardY;
   final double? offlineStartForwardZ;
   final String? offlineExtraReferenceJson;
+  final double? captureCameraRightMeters;
+  final double? captureCameraForwardMeters;
+  final double? captureCameraUpMeters;
+  final int? captureCameraTimestampMs;
 
   bool get hasOfflineReference =>
       offlineReferencePng?.isNotEmpty == true &&
@@ -147,6 +155,10 @@ class VisualQrPlacement {
       offlineStartForwardZ:
           (map['offline_start_forward_z'] as num?)?.toDouble(),
       offlineExtraReferenceJson: map['offline_extra_reference_json'] as String?,
+      captureCameraRightMeters: (map['capture_camera_right_m'] as num?)?.toDouble(),
+      captureCameraForwardMeters: (map['capture_camera_forward_m'] as num?)?.toDouble(),
+      captureCameraUpMeters: (map['capture_camera_up_m'] as num?)?.toDouble(),
+      captureCameraTimestampMs: (map['capture_camera_timestamp_ms'] as num?)?.toInt(),
     );
   }
 }
