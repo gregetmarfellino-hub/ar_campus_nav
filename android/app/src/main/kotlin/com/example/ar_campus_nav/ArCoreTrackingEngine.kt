@@ -806,10 +806,9 @@ class ArCoreTrackingEngine(
         qrPlacementWidthMeters = widthMeters
         qrPlacementPreserveFrame = preserveMappingFrame
         qrPlacementDistanceMeters = 1.0f
-        // Old start QR could wait for a tracked plane. In continuous V11
-        // mapping a checkpoint must be VISIBLE immediately, even when a
-        // featureless wall has not yielded a plane yet. Let the mapper
-        // optionally enable SNAP TO SURFACE once ARCore has one.
+        // Preserve the original placement defaults for existing callers.
+        // The continuous mapper uses scene-first capture instead of the
+        // manual floating/distance controls (which are hidden in that mode).
         qrPlacementSnapToSurface = !preserveMappingFrame
         qrPlacementCompletion = onComplete
         qrPlacementRequested = false
@@ -1658,7 +1657,9 @@ class ArCoreTrackingEngine(
         }
 
         val quality = referenceTextureScore(bitmap)
-        if (quality < 7.0) {
+        // The scene-first workflow uses ARCore's real registration check,
+        // not this older approximate texture threshold as its acceptance gate.
+        if (quality < 7.0 && !qrPlacementPreserveFrame) {
             bitmap.recycle()
             return Pair(
                 null,
