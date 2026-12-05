@@ -28,7 +28,7 @@ void main() {
     expect(source, contains("Text('Add entrance')"));
   });
 
-  test('native checkpoint QR is visible without first recognizing a plane', () {
+  test('legacy placement is retained and current mapper enters scene-first flow', () {
     final native = File(
       'android/app/src/main/kotlin/com/example/ar_campus_nav/'
       'ArCoreTrackingEngine.kt',
@@ -47,6 +47,10 @@ void main() {
       native.indexOf('private fun handleQrPlacementFrame('),
       native.indexOf('private fun captureOfflineStartReference('),
     );
+    expect(draw, contains('if (qrPlacementPreserveFrame && !qrPlacementLocked)'));
+    expect(draw, contains('handleSceneFirstEntrance(frame, currentPose)'));
+    expect(draw.indexOf('handleSceneFirstEntrance(frame, currentPose)'),
+      lessThan(draw.indexOf('qrPlacementRenderer.draw(')));
     expect(draw, contains('qrPlacementRenderer.draw('));
     expect(draw, contains('if (snapToSurface)'));
     expect(draw, contains('FLOATING QR'));
