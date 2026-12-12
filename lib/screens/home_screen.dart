@@ -643,9 +643,14 @@ class _HomeScreenState extends State<HomeScreen> {
     // A dense 3D trajectory can contain hundreds of sampled waypoints.
     // The start picker should list meaningful real-world locations, not
     // expose every internal tracking vertex as a navigation option.
+    final entrances = <String, AnchorPoint>{
+      for (final anchor in venue.anchors)
+        if (anchor.offlineCheckpointReady) anchor.nodeId: anchor,
+    };
     final startNodes = venue.nodes
         .where((node) => node.type != 'restricted' &&
             (!_is3DGraph ||
+                entrances.containsKey(node.id) ||
                 node.type != 'waypoint' ||
                 node.id == venue.defaultStartNodeId))
         .toList(growable: false);
@@ -870,7 +875,9 @@ class _HomeScreenState extends State<HomeScreen> {
             for (final node in startNodes)
               DropdownMenuItem<String>(
                 value: node.id,
-                child: Text(node.label),
+                child: Text(entrances.containsKey(node.id)
+                    ? '${entrances[node.id]!.label} · Floor ${node.floor}'
+                    : node.label),
               ),
           ],
           onChanged: (value) {

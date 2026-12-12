@@ -289,8 +289,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
                 '${venue.nodes.length} route nodes · ${venue.edges.length} links\n'
                 '${venue.anchors.length} QR checkpoints · '
                 '${project.recordings.length} recordings\n\n'
-                'The saved routes and QR IDs will work offline. '
-                'Live AR still requires physical camera localization.\n\n'
+                'Open the saved entrance view in AR to verify your position offline.\n\n'
                 '${existing == null ? 'This project will be added to the phone.' : 'A project with this ID already exists. Importing will replace its active graph; its previous graph will be backed up.'}',
               ),
               actions: [

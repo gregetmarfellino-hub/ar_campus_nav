@@ -88,6 +88,7 @@ class MappingMarker {
     this.checkpointRightMeters,
     this.checkpointForwardMeters,
     this.checkpointUpMeters,
+    this.offlineSceneBase64,
     this.offlineVisualReferencePngBase64,
     this.offlineVisualReferenceWidthMeters,
     this.offlineVisualStartOffsetX,
@@ -120,6 +121,8 @@ class MappingMarker {
   final double? checkpointRightMeters;
   final double? checkpointForwardMeters;
   final double? checkpointUpMeters;
+  /// 3D landmarks in the checkpoint's local frame, when recorded with V24.
+  final String? offlineSceneBase64;
   final String? offlineVisualReferencePngBase64;
   final double? offlineVisualReferenceWidthMeters;
   final double? offlineVisualStartOffsetX;
@@ -149,6 +152,7 @@ class MappingMarker {
           'checkpoint_forward_m': checkpointForwardMeters,
         if (checkpointUpMeters != null)
           'checkpoint_up_m': checkpointUpMeters,
+        if (offlineSceneBase64 != null) 'offline_scene_b64': offlineSceneBase64,
         if (offlineVisualReferencePngBase64 != null)
           'offline_visual_reference_png_b64': offlineVisualReferencePngBase64,
         if (offlineVisualReferenceWidthMeters != null)
@@ -185,6 +189,7 @@ class MappingMarker {
       checkpointRightMeters: (json['checkpoint_right_m'] as num?)?.toDouble(),
       checkpointForwardMeters: (json['checkpoint_forward_m'] as num?)?.toDouble(),
       checkpointUpMeters: (json['checkpoint_up_m'] as num?)?.toDouble(),
+      offlineSceneBase64: json['offline_scene_b64'] as String?,
       offlineVisualReferencePngBase64:
           json['offline_visual_reference_png_b64'] as String?,
       offlineVisualReferenceWidthMeters:

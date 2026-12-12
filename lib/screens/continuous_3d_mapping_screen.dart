@@ -533,21 +533,21 @@ class _Continuous3DMappingScreenState
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   }
 
-  /// Open the old V10 camera first; naming must not obstruct visual placement.
+  /// Keep naming optional and open the camera immediately.
   /// A cancelled/empty name uses a safe default rather than losing captured AR.
   Future<String> _nameOfflineCheckpoint(String suggested) async {
     var value = suggested;
     final chosen = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Checkpoint saved — give it a name'),
+        title: const Text('Name this entrance'),
         content: TextFormField(
           autofocus: true,
           initialValue: suggested,
           maxLength: 80,
           decoration: const InputDecoration(
             labelText: 'Entrance / checkpoint name',
-            helperText: 'Optional. The AR checkpoint is already captured.',
+            helperText: 'The guide photo travels with the map.',
           ),
           onChanged: (name) => value = name,
         ),
@@ -594,14 +594,19 @@ class _Continuous3DMappingScreenState
       _paused = true;
       _automaticRecoveryPending = false;
       _busy = true;
-      _message = 'Aim at a permanent room sign or door and scan. '
-          'The app places the QR automatically.';
+      _message = 'Keep the entrance in view and slide your phone sideways.';
     });
     var stored = false;
-    var message = 'Virtual QR placement cancelled; original 3D path intact.';
+    var message = 'Entrance cancelled. Your path is unchanged.';
     try {
       final id = 'v14_anchor_${DateTime.now().microsecondsSinceEpoch}';
-      final qr = await _renderCheckpointQr(id);
+      // Showing a virtual QR is optional. Its rendering cannot block capture.
+      Uint8List qr;
+      try {
+        qr = await _renderCheckpointQr(id);
+      } catch (_) {
+        qr = Uint8List(0);
+      }
       if (!mounted || !_recording) return;
 
       // The scene-first native flow measures a real landmark and places
@@ -618,9 +623,8 @@ class _Continuous3DMappingScreenState
           !placement.forwardMeters.isFinite ||
           !placement.upMeters.isFinite ||
           !placement.facingDegrees.isFinite) {
-        message = 'AR QR was placed, but the offline scene reference '
-            'is incomplete. Aim at a textured door/sign and retry. '
-            'Original route is unchanged.';
+        message = 'Could not verify this entrance. Include fixed details '
+            'around it and retry. Your route is unchanged.';
         return;
       }
 
@@ -660,6 +664,9 @@ class _Continuous3DMappingScreenState
         checkpointForwardMeters: placement.forwardMeters,
         checkpointUpMeters: placement.upMeters,
         anchorFacingDegrees: placement.facingDegrees,
+        offlineSceneBase64: placement.offlineScene == null
+            ? null
+            : base64Encode(placement.offlineScene!),
         offlineVisualReferencePngBase64:
             base64Encode(placement.offlineReferencePng!),
         offlineVisualReferenceWidthMeters: placement.offlineReferenceWidthMeters,
@@ -673,9 +680,9 @@ class _Continuous3DMappingScreenState
         ));
       });
       stored = true;
-      message = '$label saved. Your measured map coordinates are unchanged.';
+      message = '$label saved with its guide photo.';
     } catch (error) {
-      message = 'COULD NOT OPEN/SAVE VIRTUAL QR: $error. '
+      message = 'Could not save this entrance ($error). '
           'The existing route remains unchanged.';
     } finally {
       if (mounted) {
@@ -692,8 +699,8 @@ class _Continuous3DMappingScreenState
           // Real routes continue using the existing proximity-checked recovery.
           _trackingInterrupted = true;
           _message = _restartEmptyStartAfterEntrance
-              ? 'Entrance not saved. Hold steady; the empty path will restart here.'
-              : '$message Return to the last mapped point to resume safely.';
+              ? 'Entrance cancelled. Hold steady to restart the empty path here.'
+              : '$message Hold still while tracking resumes.';
         });
         if (stored) _autoSaveDraft(force: true);
       }
@@ -1130,9 +1137,11 @@ class _Continuous3DMappingScreenState
             const SizedBox(height: 8),
             FilledButton.tonalIcon(
               onPressed: _busy || _trackingInterrupted ? null : _placeOfflineCheckpoint,
-              icon: const Icon(Icons.qr_code_2_rounded),
+              icon: const Icon(Icons.center_focus_strong_rounded),
               label: const Text('Add entrance'),
             ),
+            const Text('Add one along your route to use it as a checkpoint.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
             const SizedBox(height: 12),
             Row(children: [
               Expanded(child: OutlinedButton.icon(

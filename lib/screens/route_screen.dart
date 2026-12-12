@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -279,6 +280,16 @@ class _RouteScreenState extends State<RouteScreen> {
                 ),
               ),
             )
+          else if (anchor?.offlineSceneBase64 != null)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(15),
+                child: Text(
+                  'Match the saved photo and shift your phone slightly. '
+                  'The path appears once the app verifies your position.',
+                ),
+              ),
+            )
           else if (widget.requireOfflineCheckpoint)
             const Card(
               child: Padding(
@@ -322,6 +333,8 @@ class _RouteScreenState extends State<RouteScreen> {
                     ? widget.requireOfflineCheckpoint
                         ? 'AR REQUIRES VERIFIED 3D START + MEASURED HEIGHT'
                         : 'AR ALIGNMENT NOT AVAILABLE'
+                    : anchor?.offlineSceneBase64 != null
+                    ? 'FIND ENTRANCE & START AR'
                     : _continuousCrossFloorAr
                     ? 'START CONTINUOUS 3D AR • FLOOR TO FLOOR'
                     : route.crossesFloors
@@ -424,7 +437,9 @@ class _RouteScreenState extends State<RouteScreen> {
                 : 'Start at ${start.label}',
             subtitle: anchor == null
                 ? 'Start point selected manually.'
-                : anchor.offlineVisualReady
+                : anchor.offlineSceneBase64 != null
+                    ? 'Match the entrance photo in AR.'
+                    : anchor.offlineVisualReady
                     ? 'AR will recognize the saved entrance scene offline.'
                     : anchor.visualPoseReady
                         ? 'AR camera will confirm this visual QR pose.'
@@ -463,7 +478,10 @@ class _RouteScreenState extends State<RouteScreen> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    anchor?.offlineVisualReady == true
+                    anchor?.offlineSceneBase64 != null
+                        ? 'If the path drifts, stop at another saved entrance '
+                            'on this route and tap Scan checkpoint.'
+                        : anchor?.offlineVisualReady == true
                         ? 'Look around the mapped entrance and aim at the same '
                             'detailed door/sign/wall area saved during mapping. '
                             'The app will recognize it fully offline and respawn '
@@ -518,7 +536,10 @@ class _SpatialAlignmentCard extends StatelessWidget {
         ? const Color(0xFF3DDC97)
         : const Color(0xFFF9C74F);
 
-    final message = offlineReady
+    final message = value?.offlineSceneBase64 != null
+        ? 'At the entrance, match the saved photo. The app checks your '
+            'position and direction before showing the path.'
+        : offlineReady
         ? 'Saved start: ${value!.label}. Open AR near the mapped entrance and '
             'look around the same detailed door/sign/wall area. The app will '
             'recognize it locally and respawn the virtual start QR.'
@@ -600,6 +621,37 @@ class _AnchorCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final value = anchor;
+    if (value != null && value.offlineSceneBase64 != null &&
+        value.offlineVisualReferencePngBase64 != null) {
+      return Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.memory(
+              base64Decode(value.offlineVisualReferencePngBase64!),
+              height: 124,
+              width: 92,
+              fit: BoxFit.contain,
+              semanticLabel: 'Saved view of ${value.label}',
+              errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(value.label,
+                    style: const TextStyle(fontWeight: FontWeight.w800)),
+                Text('Floor ${value.floor} · Offline entrance'),
+                const SizedBox(height: 6),
+                const Text('Stand near this view to start.'),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.all(14),

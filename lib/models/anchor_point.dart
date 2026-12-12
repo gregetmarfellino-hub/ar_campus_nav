@@ -6,6 +6,7 @@ class AnchorPoint {
     required this.floor,
     this.headingDegrees,
     this.visualHeadingVerified = false,
+    this.offlineSceneBase64,
     this.offlineVisualReferencePngBase64,
     this.offlineVisualReferenceWidthMeters,
     this.offlineVisualStartOffsetX,
@@ -31,6 +32,8 @@ class AnchorPoint {
   final double? headingDegrees;
   final bool visualHeadingVerified;
 
+  /// 3D landmarks in the checkpoint's local frame, when recorded with V24.
+  final String? offlineSceneBase64;
   final String? offlineVisualReferencePngBase64;
   final double? offlineVisualReferenceWidthMeters;
   final double? offlineVisualStartOffsetX;
@@ -59,6 +62,11 @@ class AnchorPoint {
 
   bool get offlineVisualReady =>
       offlineVisualReferencePngBase64?.isNotEmpty == true &&
+      (offlineSceneBase64 != null
+          ? offlineSceneBase64!.isNotEmpty
+          : _hasMeasuredImage);
+
+  bool get _hasMeasuredImage =>
       offlineVisualReferenceWidthMeters != null &&
       offlineVisualStartOffsetX != null &&
       offlineVisualStartOffsetY != null &&
@@ -79,6 +87,7 @@ class AnchorPoint {
       headingDegrees: (json['heading_degrees'] as num?)?.toDouble(),
       visualHeadingVerified:
           json['visual_heading_verified'] as bool? ?? false,
+      offlineSceneBase64: json['offline_scene_b64'] as String?,
       offlineVisualReferencePngBase64:
           json['offline_visual_reference_png_b64'] as String?,
       offlineVisualReferenceWidthMeters:
