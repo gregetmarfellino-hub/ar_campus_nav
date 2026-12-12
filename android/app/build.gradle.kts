@@ -46,6 +46,7 @@ kotlin {
 
 dependencies {
     implementation("com.google.ar:core:1.46.0")
+    implementation("org.opencv:opencv:4.12.0")
 }
 
 flutter {
