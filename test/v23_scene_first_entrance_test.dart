@@ -27,8 +27,9 @@ void main() {
     expect(scene, contains('qrCheckpointWorldAnchor = newAnchor'));
     expect(scene, contains('trackingLocalPosition(result.camera)'));
     expect(scene, contains('"capture_camera_timestamp_ms"'));
-    expect(scene, isNot(contains('trackingOriginPosition =')));
-    expect(scene, isNot(contains('trackingForwardX =')));
+    // A null check reads the origin. Only assignments move the path.
+    expect(RegExp(r'\btracking(OriginPosition|Forward[ZX]|Right[ZX])\s*=(?!=)')
+        .hasMatch(scene), isFalse);
     final capture = native.substring(
       native.indexOf('private fun captureMeasuredReferenceAt('),
       native.indexOf('private fun findPlaneHit('),

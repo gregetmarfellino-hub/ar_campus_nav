@@ -3,8 +3,6 @@ package com.example.ar_campus_nav
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.google.ar.core.Pose
-import kotlin.math.cos
-import kotlin.math.sin
 
 /** A saved scene on this route. Its marker is independent of the walkable node. */
 internal class RouteScene(
@@ -26,10 +24,8 @@ internal class RouteScene(
             BitmapFactory.decodeByteArray(png, 0, png.size, bounds)
             require(bounds.outMimeType == "image/png" && bounds.outWidth in 1..640 &&
                 bounds.outHeight in 1..640)
-            val angle = -Math.toRadians(number("facing").toDouble()).toFloat() / 2f
-            val pose = Pose(
-                floatArrayOf(number("right"), number("up"), -number("forward")),
-                floatArrayOf(0f, sin(angle), 0f, cos(angle)),
+            val pose = SceneTransforms.fromRoute(
+                number("right"), number("up"), number("forward"), number("facing"),
             )
             return RouteScene(index, raw["label"] as String,
                 EntranceScene.Model.decode(raw["scene"] as ByteArray), png, pose)

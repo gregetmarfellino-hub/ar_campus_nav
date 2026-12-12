@@ -87,11 +87,7 @@ internal class EntranceScanner(val model: EntranceScene.Model? = null) {
             image.close()
         }
 
-        // Physical camera pixels use +Y down, +Z forward. ARCore poses use
-        // +Y up and -Z forward. Only the human preview uses display rotation.
-        val columns = arrayOf(pose.getTransformedAxis(0, 1f), pose.getTransformedAxis(1, -1f),
-            pose.getTransformedAxis(2, -1f), pose.translation)
-        val world = DoubleArray(12) { columns[it % 4][it / 4].toDouble() }
+        val world = SceneTransforms.worldFromCamera(pose)
         val corners = if (model == null) previewCorners(frame) else null
         pending = worker.submit<Result> {
             val view = vision.extract(gray, w, h, f[0].toDouble(), f[1].toDouble(),

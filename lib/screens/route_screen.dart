@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -285,7 +286,7 @@ class _RouteScreenState extends State<RouteScreen> {
                 padding: EdgeInsets.all(15),
                 child: Text(
                   'Match the saved photo and shift your phone slightly. '
-                  'At another saved point, use Scan checkpoint to restore the route.',
+                  'The path appears once the app verifies your position.',
                 ),
               ),
             )
@@ -478,8 +479,8 @@ class _RouteScreenState extends State<RouteScreen> {
                 Expanded(
                   child: Text(
                     anchor?.offlineSceneBase64 != null
-                        ? 'Open AR at this entrance. Match the photo and slide '
-                            'your phone slightly. Wait for the path before walking.'
+                        ? 'If the path drifts, stop at another saved entrance '
+                            'on this route and tap Scan checkpoint.'
                         : anchor?.offlineVisualReady == true
                         ? 'Look around the mapped entrance and aim at the same '
                             'detailed door/sign/wall area saved during mapping. '
@@ -620,6 +621,37 @@ class _AnchorCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final value = anchor;
+    if (value != null && value.offlineSceneBase64 != null &&
+        value.offlineVisualReferencePngBase64 != null) {
+      return Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.memory(
+              base64Decode(value.offlineVisualReferencePngBase64!),
+              height: 124,
+              width: 92,
+              fit: BoxFit.contain,
+              semanticLabel: 'Saved view of ${value.label}',
+              errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(value.label,
+                    style: const TextStyle(fontWeight: FontWeight.w800)),
+                Text('Floor ${value.floor} · Offline entrance'),
+                const SizedBox(height: 6),
+                const Text('Stand near this view to start.'),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.all(14),

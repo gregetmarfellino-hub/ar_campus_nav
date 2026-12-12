@@ -623,9 +623,8 @@ class _Continuous3DMappingScreenState
           !placement.forwardMeters.isFinite ||
           !placement.upMeters.isFinite ||
           !placement.facingDegrees.isFinite) {
-        message = 'AR QR was placed, but the offline scene reference '
-            'is incomplete. Aim at a textured door/sign and retry. '
-            'Original route is unchanged.';
+        message = 'Could not verify this entrance. Include fixed details '
+            'around it and retry. Your route is unchanged.';
         return;
       }
 
@@ -683,7 +682,7 @@ class _Continuous3DMappingScreenState
       stored = true;
       message = '$label saved with its guide photo.';
     } catch (error) {
-      message = 'COULD NOT OPEN/SAVE VIRTUAL QR: $error. '
+      message = 'Could not save this entrance ($error). '
           'The existing route remains unchanged.';
     } finally {
       if (mounted) {
@@ -700,8 +699,8 @@ class _Continuous3DMappingScreenState
           // Real routes continue using the existing proximity-checked recovery.
           _trackingInterrupted = true;
           _message = _restartEmptyStartAfterEntrance
-              ? 'Entrance not saved. Hold steady; the empty path will restart here.'
-              : '$message Return to the last mapped point to resume safely.';
+              ? 'Entrance cancelled. Hold steady to restart the empty path here.'
+              : '$message Hold still while tracking resumes.';
         });
         if (stored) _autoSaveDraft(force: true);
       }
@@ -1138,7 +1137,7 @@ class _Continuous3DMappingScreenState
             const SizedBox(height: 8),
             FilledButton.tonalIcon(
               onPressed: _busy || _trackingInterrupted ? null : _placeOfflineCheckpoint,
-              icon: const Icon(Icons.qr_code_2_rounded),
+              icon: const Icon(Icons.center_focus_strong_rounded),
               label: const Text('Add entrance'),
             ),
             const Text('Add one along your route to use it as a checkpoint.',

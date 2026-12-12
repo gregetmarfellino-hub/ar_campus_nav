@@ -1420,11 +1420,6 @@ class ArCoreTrackingEngine(
         })
     }
 
-    private fun scenePose(m: DoubleArray) = horizontalPoseFromForward(
-        floatArrayOf(m[3].toFloat(), m[7].toFloat(), m[11].toFloat()),
-        -m[2].toFloat(), -m[10].toFloat(),
-    )
-
     private fun handleSceneFirstEntrance(frame: Frame, currentPose: Pose) {
         val scanner = placementScanner ?: return
         val completion = qrPlacementCompletion ?: return
@@ -1454,7 +1449,7 @@ class ArCoreTrackingEngine(
             "capture_camera_up_m" to cameraLocal.up.toDouble(),
             "capture_camera_timestamp_ms" to result.time / 1_000_000L,
         )
-        val pose = scenePose(marker)
+        val pose = SceneTransforms.marker(marker)
         val newAnchor = try {
             session?.createAnchor(pose)
         } catch (_: Exception) {
@@ -2016,6 +2011,10 @@ class ArCoreTrackingEngine(
     fun pause() {
         if (!started) return
         surfaceView?.onPause()
+        // A pending result from before backgrounding must never verify a
+        // location after resume, even when the camera is already tracking.
+        placementScanner = null
+        navigationScanner?.let { navigationScanner = EntranceScanner(it.model) }
         if (sessionResumed) {
             session?.pause()
             sessionResumed = false
@@ -2839,6 +2838,11 @@ class ArCoreTrackingEngine(
         mainHandler.post {
             if (selectedScene !== scene || !navigationMode) return@post
             scenePhotoView?.setImageBitmap(scene.preview())
+            scenePhotoView?.contentDescription = "Saved view of " + scene.label
+            if (routeScenes.size > 1) {
+                navigationReanchorButton?.text = "CHANGE CHECKPOINT"
+                navigationReanchorButton?.visibility = View.VISIBLE
+            }
             navigationScanProgressCard?.visibility = View.VISIBLE
             navigationScanProgressBar?.progress = 0
             navigationScanProgressLabel?.text = scene.label
@@ -3280,9 +3284,14 @@ class ArCoreTrackingEngine(
             navigationOfflineRescanRequested) return
         val marker = result.marker
         if (marker != null) {
+            if (vectorDistance(currentPose.translation, result.camera.translation) > .35f) {
+                navigationScanner = EntranceScanner(target.model)
+                setNavigationHud("Stop moving and match the photo again.")
+                return
+            }
             // Reconstruct the SAME start frame even at a later checkpoint.
             // The route, including its stair elevations, stays in that frame.
-            val startPose = scenePose(marker).compose(target.startFromMarker.inverse())
+            val startPose = SceneTransforms.recoverStart(SceneTransforms.marker(marker), target.startFromMarker)
             if (installOfflineStart(activeSession, currentPose, frame.timestamp, startPose, target)) {
                 navigationPreviousOfflineLockPose = startPose
                 navigationOfflineTotalAcceptedLocks++
@@ -3292,6 +3301,8 @@ class ArCoreTrackingEngine(
             return
         }
         setNavigationHud(result.hint)
+        logOfflineDiagnostic("SCENE_SCAN_" + result.count.coerceAtMost(5),
+            "index=" + target.index + " matches=" + result.count + " landmarks=" + target.model.size())
         mainHandler.post {
             if (navigationScanner !== scanner || navigationAligned) return@post
             navigationScanProgressCard?.visibility = View.VISIBLE
@@ -3682,7 +3693,7 @@ class ArCoreTrackingEngine(
         // is on a different floor or hundreds of metres away.
         val offset = target?.startFromMarker?.translation ?: floatArrayOf(0f, 0f, 0f)
         val anchor = try {
-            activeSession.createAnchor(startPose.compose(Pose.makeTranslation(offset[0], offset[1], offset[2])))
+            activeSession.createAnchor(SceneTransforms.localAnchor(startPose, offset))
         } catch (_: Exception) {
             setNavigationHud("Hold the phone steady while tracking recovers.")
             return false
@@ -3739,9 +3750,8 @@ class ArCoreTrackingEngine(
         resetOfflineVisualSamples()
         setNavigationAlignedUi()
         setNavigationHud(
-            "START LOCKED — ${navigationPoints.size} saved route " +
-                "points connected. Follow the BLUE PATH toward " +
-                "$navigationDestination; look down to see the ground ribbon.",
+            if (target != null) target.label + " verified. Follow the blue path to " + navigationDestination
+            else "Start verified. Follow the blue path toward " + navigationDestination,
         )
         emitStatus("OFFLINE_VISUAL_START_LOCKED")
         return true
@@ -5538,6 +5548,10 @@ class ArCoreTrackingEngine(
         }
         val scanLabel = TextView(activity).apply {
             text = selectedScene?.label ?: "FINDING START • 0% best scan evidence"
+            if (selectedScene != null) {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
             textSize = 13f
             setTextColor(Color.WHITE)
         }
@@ -5577,11 +5591,16 @@ class ArCoreTrackingEngine(
         overlay.addView(
             scanCard,
             FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
+                if (selectedScene != null) dp(148) else FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                gravity = Gravity.BOTTOM
-                setMargins(dp(24), 0, dp(24), dp(220))
+                if (selectedScene != null) {
+                    gravity = Gravity.TOP or Gravity.START
+                    setMargins(dp(16), dp(168), 0, 0)
+                } else {
+                    gravity = Gravity.BOTTOM
+                    setMargins(dp(24), 0, dp(24), dp(220))
+                }
             },
         )
 
