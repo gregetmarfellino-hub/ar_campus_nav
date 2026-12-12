@@ -19,10 +19,13 @@ void main() {
       native.indexOf('private fun handleSceneFirstEntrance('),
       native.indexOf('private data class OfflineReferenceCapture('),
     );
-    expect(scene.indexOf('captureOfflineStartReference(frame, currentPose, autoPlace = true)'),
+    expect(scene, contains('scanner.poll(frame'));
+    expect(scene, isNot(contains('findPlaneHit')));
+    expect(scene, isNot(contains('captureOfflineStartReference(')));
+    expect(scene.indexOf('scanner.poll(frame'),
       lessThan(scene.indexOf('session?.createAnchor(pose)')));
     expect(scene, contains('qrCheckpointWorldAnchor = newAnchor'));
-    expect(scene, contains('trackingLocalPosition(currentPose)'));
+    expect(scene, contains('trackingLocalPosition(result.camera)'));
     expect(scene, contains('"capture_camera_timestamp_ms"'));
     expect(scene, isNot(contains('trackingOriginPosition =')));
     expect(scene, isNot(contains('trackingForwardX =')));
@@ -33,8 +36,8 @@ void main() {
     expect(capture, contains('validationDatabase.addImage("entrance_quality_check", bitmap, referenceWidthMeters)'));
     expect(capture, contains('ImageInsufficientQualityException'));
     expect(capture, contains('referenceWidthMeters = measured.width'));
-    expect(capture, contains('plane.type != Plane.Type.VERTICAL'));
-    expect(capture, contains('markerPose = autoMarkerPose'));
+    expect(scene, contains('"offline_scene"'));
+    expect(scene, contains('"offline_reference_png"'));
     expect(native, contains('if (qrPlacementPreserveFrame || qrPlacementSnapToSurface) View.GONE'));
   });
 

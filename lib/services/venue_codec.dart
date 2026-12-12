@@ -58,6 +58,8 @@ class VenueCodec {
             'floor': anchor.floor,
             'heading_degrees': anchor.headingDegrees,
             'visual_heading_verified': anchor.visualHeadingVerified,
+            if (anchor.offlineSceneBase64 != null)
+              'offline_scene_b64': anchor.offlineSceneBase64,
             if (anchor.offlineVisualReferencePngBase64 != null)
               'offline_visual_reference_png_b64':
                   anchor.offlineVisualReferencePngBase64,

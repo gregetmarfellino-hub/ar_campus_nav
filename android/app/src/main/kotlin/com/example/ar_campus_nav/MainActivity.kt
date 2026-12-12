@@ -170,6 +170,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             visualAnchorLabel = visualAnchorLabel,
                             visualAnchorRouteOffsetDegrees =
                                 visualAnchorRouteOffsetDegrees,
+                            routeScenes = call.argument<List<Map<String, Any?>>>("route_scenes") ?: emptyList(),
                             offlineReferencePng = offlineReferencePng,
                             offlineReferenceWidthMeters =
                                 offlineReferenceWidthMeters,
@@ -188,7 +189,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     val widthMeters =
                         (call.argument<Number>("qr_width_m"))?.toFloat()
 
-                    if (qrPng == null || qrPng.isEmpty() ||
+                    val scene = call.argument<Boolean>("preserve_mapping_frame") ?: false
+                    if (qrPng == null || (!scene && qrPng.isEmpty()) ||
                         widthMeters == null || widthMeters <= 0f
                     ) {
                         result.error(
@@ -200,7 +202,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         val error = arEngine().beginVisualQrPlacement(
                             qrPng = qrPng,
                             widthMeters = widthMeters,
-                            preserveMappingFrame = call.argument<Boolean>("preserve_mapping_frame") ?: false,
+                            preserveMappingFrame = scene,
                         ) { placement ->
                             result.success(placement)
                         }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../models/entrance_scene.dart';
 import '../models/mapping_session.dart';
 import '../services/venue_override_storage.dart';
 
@@ -16,11 +17,16 @@ class VenueProjectBundle {
 
   static const schema = 'ar_campus_nav.project.v1';
 
+  static const sceneSchema = 'ar_campus_nav.project.v2';
+
+  bool get _usesScenes => document.venue.anchors.any((a) => a.offlineSceneBase64 != null) ||
+      recordings.any((r) => r.markers.any((m) => m.offlineSceneBase64 != null));
+
   final VenueOverrideDocument document;
   final List<MappingSession> recordings;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'schema': schema,
+        'schema': _usesScenes ? sceneSchema : schema,
         'document': document.toJson(),
         'recordings': [
           for (final session in recordings) session.toJson(),
@@ -34,9 +40,9 @@ class VenueProjectBundle {
 
   factory VenueProjectBundle.decode(String raw) {
     final value = jsonDecode(raw);
-    if (value is! Map<String, dynamic> || value['schema'] != schema) {
+    if (value is! Map<String, dynamic> || (value['schema'] != schema && value['schema'] != sceneSchema)) {
       throw const FormatException(
-        'Unsupported mapping project format. Expected ar_campus_nav.project.v1.',
+        'Unsupported mapping project. Check the app version.',
       );
     }
     final documentJson = value['document'];
@@ -52,6 +58,9 @@ class VenueProjectBundle {
           MappingSession.fromJson(item as Map<String, dynamic>),
       ],
     );
+    if ((value['schema'] == sceneSchema) != bundle._usesScenes) {
+      throw const FormatException('Project version does not match its entrance data.');
+    }
     bundle.validate();
     return bundle;
   }
@@ -102,6 +111,11 @@ class VenueProjectBundle {
     }
     final anchorIds = <String>{};
     for (final anchor in venue.anchors) {
+      EntranceSceneData.checkShared(
+        anchor.offlineSceneBase64,
+        anchor.offlineVisualReferencePngBase64,
+        anchor.offlineCheckpointReady && document.isContinuous3D,
+      );
       if (!nodeIds.contains(anchor.nodeId)) {
         throw const FormatException('QR checkpoint points to a missing node.');
       }
@@ -115,6 +129,17 @@ class VenueProjectBundle {
     }
     final sessionIds = <String>{};
     for (final session in recordings) {
+      for (final marker in session.markers) {
+        EntranceSceneData.checkShared(
+          marker.offlineSceneBase64,
+          marker.offlineVisualReferencePngBase64,
+          marker.type == 'anchor' &&
+              marker.checkpointRightMeters?.isFinite == true &&
+              marker.checkpointForwardMeters?.isFinite == true &&
+              marker.checkpointUpMeters?.isFinite == true &&
+              marker.anchorFacingDegrees?.isFinite == true,
+        );
+      }
       if (!validId.hasMatch(session.id) ||
           !sessionIds.add(session.id) ||
           session.venueId != venue.id) {

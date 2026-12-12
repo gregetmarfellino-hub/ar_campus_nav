@@ -279,6 +279,16 @@ class _RouteScreenState extends State<RouteScreen> {
                 ),
               ),
             )
+          else if (anchor?.offlineSceneBase64 != null)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(15),
+                child: Text(
+                  'Match the saved photo and shift your phone slightly. '
+                  'At another saved point, use Scan checkpoint to restore the route.',
+                ),
+              ),
+            )
           else if (widget.requireOfflineCheckpoint)
             const Card(
               child: Padding(
@@ -322,6 +332,8 @@ class _RouteScreenState extends State<RouteScreen> {
                     ? widget.requireOfflineCheckpoint
                         ? 'AR REQUIRES VERIFIED 3D START + MEASURED HEIGHT'
                         : 'AR ALIGNMENT NOT AVAILABLE'
+                    : anchor?.offlineSceneBase64 != null
+                    ? 'FIND ENTRANCE & START AR'
                     : _continuousCrossFloorAr
                     ? 'START CONTINUOUS 3D AR • FLOOR TO FLOOR'
                     : route.crossesFloors
@@ -424,7 +436,9 @@ class _RouteScreenState extends State<RouteScreen> {
                 : 'Start at ${start.label}',
             subtitle: anchor == null
                 ? 'Start point selected manually.'
-                : anchor.offlineVisualReady
+                : anchor.offlineSceneBase64 != null
+                    ? 'Match the entrance photo in AR.'
+                    : anchor.offlineVisualReady
                     ? 'AR will recognize the saved entrance scene offline.'
                     : anchor.visualPoseReady
                         ? 'AR camera will confirm this visual QR pose.'
@@ -463,7 +477,10 @@ class _RouteScreenState extends State<RouteScreen> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    anchor?.offlineVisualReady == true
+                    anchor?.offlineSceneBase64 != null
+                        ? 'Open AR at this entrance. Match the photo and slide '
+                            'your phone slightly. Wait for the path before walking.'
+                        : anchor?.offlineVisualReady == true
                         ? 'Look around the mapped entrance and aim at the same '
                             'detailed door/sign/wall area saved during mapping. '
                             'The app will recognize it fully offline and respawn '
@@ -518,7 +535,10 @@ class _SpatialAlignmentCard extends StatelessWidget {
         ? const Color(0xFF3DDC97)
         : const Color(0xFFF9C74F);
 
-    final message = offlineReady
+    final message = value?.offlineSceneBase64 != null
+        ? 'At the entrance, match the saved photo. The app checks your '
+            'position and direction before showing the path.'
+        : offlineReady
         ? 'Saved start: ${value!.label}. Open AR near the mapped entrance and '
             'look around the same detailed door/sign/wall area. The app will '
             'recognize it locally and respawn the virtual start QR.'

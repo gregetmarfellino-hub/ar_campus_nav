@@ -191,6 +191,7 @@ class MappingPathSimplifier {
           checkpointRightMeters: marker.checkpointRightMeters,
           checkpointForwardMeters: marker.checkpointForwardMeters,
           checkpointUpMeters: marker.checkpointUpMeters,
+          offlineSceneBase64: marker.offlineSceneBase64,
           offlineVisualReferencePngBase64:
               marker.offlineVisualReferencePngBase64,
           offlineVisualReferenceWidthMeters:

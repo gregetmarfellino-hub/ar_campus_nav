@@ -57,8 +57,7 @@ void main() {
     expect(draw, contains('qrCheckpointWorldAnchor = newAnchor'));
     expect(draw, contains('trackingOriginPosition = anchorPose.translation.copyOf()'));
     final preserveFrame = draw.substring(
-      draw.indexOf('if (qrPlacementPreserveFrame)'),
-      draw.indexOf('} else {', draw.indexOf('if (qrPlacementPreserveFrame)')),
+      draw.indexOf('private fun handleSceneFirstEntrance('),
     );
     expect(preserveFrame, isNot(contains('trackingOriginPosition = anchorPose.translation')),
         reason: 'Placing the next QR may not move the existing measured XYZ path.');

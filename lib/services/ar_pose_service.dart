@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import '../models/entrance_scene.dart';
+
 class ArPose {
   const ArPose({
     required this.tracking,
@@ -80,6 +82,7 @@ class VisualQrPlacement {
     required this.forwardMeters,
     required this.upMeters,
     required this.facingDegrees,
+    this.offlineScene,
     this.offlineReferencePng,
     this.offlineReferenceWidthMeters,
     this.offlineStartOffsetX,
@@ -99,6 +102,7 @@ class VisualQrPlacement {
   final double forwardMeters;
   final double upMeters;
   final double facingDegrees;
+  final Uint8List? offlineScene;
   final Uint8List? offlineReferencePng;
   final double? offlineReferenceWidthMeters;
   final double? offlineStartOffsetX;
@@ -115,6 +119,11 @@ class VisualQrPlacement {
 
   bool get hasOfflineReference =>
       offlineReferencePng?.isNotEmpty == true &&
+      (offlineScene != null
+          ? EntranceSceneData.valid(offlineScene!)
+          : _hasMeasuredImage);
+
+  bool get _hasMeasuredImage =>
       offlineReferenceWidthMeters != null &&
       offlineStartOffsetX != null &&
       offlineStartOffsetY != null &&
@@ -137,6 +146,7 @@ class VisualQrPlacement {
       forwardMeters: number('forward_m'),
       upMeters: number('up_m'),
       facingDegrees: number('facing_deg'),
+      offlineScene: map['offline_scene'] as Uint8List?,
       offlineReferencePng: map['offline_reference_png'] is Uint8List
           ? map['offline_reference_png'] as Uint8List
           : null,
@@ -262,6 +272,7 @@ class ArPoseService {
     double? visualAnchorWidthMeters,
     String? visualAnchorLabel,
     double? visualAnchorRouteOffsetDegrees,
+    List<Map<String, dynamic>> routeScenes = const [],
     Uint8List? offlineReferencePng,
     double? offlineReferenceWidthMeters,
     double? offlineStartOffsetX,
@@ -291,6 +302,7 @@ class ArPoseService {
             if (visualAnchorRouteOffsetDegrees != null)
               'visual_anchor_route_offset_deg':
                   visualAnchorRouteOffsetDegrees,
+            if (routeScenes.isNotEmpty) 'route_scenes': routeScenes,
             if (offlineReferencePng != null)
               'offline_reference_png': offlineReferencePng,
             if (offlineReferenceWidthMeters != null)

@@ -13,6 +13,7 @@ import '../models/route_result.dart';
 import '../models/venue.dart';
 import '../services/ar_pose_service.dart';
 import '../services/ar_route_coordinates.dart';
+import '../services/route_scenes.dart';
 import '../services/anchor_codec.dart';
 import '../services/route_engine.dart';
 import '../services/visual_anchor_spec.dart';
@@ -333,7 +334,8 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
     // A multi-floor path is safe to attempt ONLY when all edges carry
     // measured XYZ from one 3D recording and a visual checkpoint can
     // restore that recording's yaw and translation before AR is rendered.
-    if ((_route.crossesFloors || _anchor?.offlineCheckpointReady == true) &&
+    if ((_route.crossesFloors || _anchor?.offlineCheckpointReady == true ||
+            _anchor?.offlineSceneBase64 != null) &&
         (!_route.hasMeasured3DContinuity ||
          _anchor?.offlineCheckpointReady != true ||
          _route.nodes.first.id != _anchor!.nodeId)) {
@@ -380,10 +382,26 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
     }
 
     try {
-      final visualPng =
-          visualAnchor == null ? null : await _visualAnchorPng(visualAnchor);
+      final scenes = offlineAnchor == null
+          ? const <Map<String, dynamic>>[]
+          : RouteScenes.build(
+              nodes: _route.nodes,
+              start: offlineAnchor,
+              anchors: widget.venue.anchors,
+            );
+      Uint8List? visualPng;
+      if (scenes.isNotEmpty && offlineAnchor != null) {
+        // The virtual marker is a display preference, never a source of pose.
+        try {
+          visualPng = await _visualAnchorPng(offlineAnchor);
+        } catch (_) {
+          visualPng = null;
+        }
+      } else if (visualAnchor != null) {
+        visualPng = await _visualAnchorPng(visualAnchor);
+      }
       Uint8List? offlineReferencePng;
-      if (offlineAnchor != null) {
+      if (offlineAnchor != null && scenes.isEmpty) {
         try {
           offlineReferencePng = base64Decode(
             offlineAnchor.offlineVisualReferencePngBase64!,
@@ -409,6 +427,7 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
         visualAnchorRouteOffsetDegrees: visualAnchor == null
             ? null
             : _visualAnchorRouteOffsetDegrees(visualAnchor),
+        routeScenes: scenes,
         offlineReferencePng: offlineReferencePng,
         offlineReferenceWidthMeters:
             offlineAnchor?.offlineVisualReferenceWidthMeters,
@@ -424,6 +443,9 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
 
       setState(() {
         _status = switch (result) {
+          'STARTED' when scenes.isNotEmpty =>
+            'Match the guide photo and move your phone slightly sideways. '
+            'Wait for the route before walking.',
           'STARTED' => offlineAnchor != null
               ? _route.crossesFloors
                   ? 'V17 LIVE 3D ROUTE: recognize the SAME saved entrance '

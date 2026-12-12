@@ -132,6 +132,7 @@ class Venue3DGraphService {
             checkpointForwardMeters: marker.checkpointForwardMeters,
             checkpointUpMeters: marker.checkpointUpMeters,
             checkpointFacingDegrees: marker.anchorFacingDegrees,
+            offlineSceneBase64: marker.offlineSceneBase64,
             offlineVisualReferencePngBase64:
                 marker.offlineVisualReferencePngBase64,
             offlineVisualReferenceWidthMeters:
