@@ -38,6 +38,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _is3DGraph = false;
   String? _startNodeId;
   AnchorPoint? _activeAnchor;
+  // The preview choice is not a physical location fix. Two guide photos
+  // can also share one walkable node.
+  AnchorPoint? _previewAnchor;
   String _query = '';
   int _mapFloor = 1;
   String? _error;
@@ -72,6 +75,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _venue = venue;
         _is3DGraph = is3D;
         _startNodeId = preferredStart;
+        _previewAnchor = null;
         if (!venue.floors.contains(_mapFloor)) {
           _mapFloor = venue.nodeById(preferredStart).floor;
         }
@@ -224,12 +228,13 @@ class _HomeScreenState extends State<HomeScreen> {
   AnchorPoint? _anchorForStartNode(Venue venue) {
     final nodeId = _startNodeId;
     if (nodeId == null) return null;
+    if (_activeAnchor?.nodeId == nodeId) return _activeAnchor;
+    if (_previewAnchor?.nodeId == nodeId) return _previewAnchor;
 
     AnchorPoint? fallback;
     for (final anchor in venue.anchors) {
       if (anchor.nodeId != nodeId) continue;
-      if (anchor.offlineCheckpointReady) return anchor;
-      if (anchor.visualPoseReady) return anchor;
+      if (anchor.offlineCheckpointReady || (!_is3DGraph && anchor.visualPoseReady)) return anchor;
       fallback ??= anchor;
     }
     return fallback;
@@ -419,7 +424,7 @@ class _HomeScreenState extends State<HomeScreen> {
     AnchorPoint? fallback;
     for (final anchor in venue.anchors) {
       if (anchor.nodeId != node.id) continue;
-      if (anchor.visualPoseReady) return anchor;
+      if (anchor.offlineCheckpointReady || (!_is3DGraph && anchor.visualPoseReady)) return anchor;
       fallback ??= anchor;
     }
     return fallback;
@@ -645,10 +650,15 @@ class _HomeScreenState extends State<HomeScreen> {
     // A dense 3D trajectory can contain hundreds of sampled waypoints.
     // The start picker should list meaningful real-world locations, not
     // expose every internal tracking vertex as a navigation option.
-    final entrances = <String, AnchorPoint>{
-      for (final anchor in venue.anchors)
-        if (anchor.offlineCheckpointReady) anchor.nodeId: anchor,
-    };
+    final entrances = <String, List<AnchorPoint>>{};
+    if (_is3DGraph) {
+      for (final a in venue.anchors.where((a) => a.offlineCheckpointReady)) {
+        (entrances[a.nodeId] ??= []).add(a);
+      }
+    }
+    final selected = _is3DGraph ? _anchorForStartNode(venue) : null;
+    final choice = (_startNodeId!, selected?.offlineCheckpointReady == true
+        ? selected!.id : null);
     final startNodes = venue.nodes
         .where((node) => node.type != 'restricted' &&
             (!_is3DGraph ||
@@ -878,26 +888,29 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(height: 7),
-        DropdownButtonFormField<String>(
-          key: ValueKey(_startNodeId),
-          initialValue: _startNodeId,
+        DropdownButtonFormField<(String, String?)>(
+          key: ValueKey(choice),
+          initialValue: choice,
           isExpanded: true,
           decoration: const InputDecoration(
             prefixIcon: Icon(Icons.my_location_rounded),
           ),
           items: [
             for (final node in startNodes)
-              DropdownMenuItem<String>(
-                value: node.id,
-                child: Text(entrances.containsKey(node.id)
-                    ? '${entrances[node.id]!.label} · Floor ${node.floor}'
-                    : node.label),
-              ),
+              if (entrances[node.id] case final starts?)
+                for (final a in starts)
+                  DropdownMenuItem(
+                    value: (node.id, a.id),
+                    child: Text('${a.label} · Floor ${node.floor}'),
+                  )
+              else
+                DropdownMenuItem(value: (node.id, null), child: Text(node.label)),
           ],
           onChanged: (value) {
             if (value == null) return;
             setState(() {
-              _startNodeId = value;
+              _startNodeId = value.$1;
+              _previewAnchor = value.$2 == null ? null : venue.anchorById(value.$2!);
               _activeAnchor = null;
             });
           },

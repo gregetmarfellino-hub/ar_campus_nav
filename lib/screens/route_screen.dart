@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/anchor_point.dart';
 import '../models/destination.dart';
@@ -11,6 +12,8 @@ import '../models/venue.dart';
 import '../services/anchor_codec.dart';
 import '../services/direction_guidance.dart';
 import '../services/route_engine.dart';
+import '../services/find_me.dart';
+import '../widgets/entrance_photos.dart';
 import '../widgets/venue_map.dart';
 import 'ar_navigation_screen.dart';
 import 'multi_floor_navigation_screen.dart';
@@ -47,6 +50,31 @@ class _RouteScreenState extends State<RouteScreen> {
   late RouteResult _route;
   late int _previewFloor;
   AnchorPoint? _anchor;
+  String? _report;
+  late final _search = FindMe(widget.venue);
+
+  void _previewFrom(AnchorPoint start) {
+    try {
+      final route = _search.routeFrom(start, widget.destination.nodeId);
+      setState(() {
+        _anchor = start;
+        _route = route;
+        _previewFloor = route.nodes.first.floor;
+      });
+    } on StateError {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('No continuous recorded path from ${start.label} to ${widget.destination.name}.'),
+      ));
+    }
+  }
+
+  Future<void> _copyReport() async {
+    await Clipboard.setData(ClipboardData(text: _report!));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Copied navigation details without photos.')),
+    );
+  }
 
   bool get _verified3DStart =>
       widget.requireOfflineCheckpoint &&
@@ -143,6 +171,7 @@ class _RouteScreenState extends State<RouteScreen> {
     setState(() {
       _route = result.route;
       _anchor = result.anchor;
+      _report = result.report;
       _previewFloor = result.route.nodes.first.floor;
     });
   }
@@ -201,6 +230,10 @@ class _RouteScreenState extends State<RouteScreen> {
     final start = route.nodes.first;
     final end = route.nodes.last;
     final anchor = _anchor;
+    final photos = widget.requireOfflineCheckpoint
+        ? widget.venue.anchors.where((a) => a.offlineSceneBase64 != null ||
+            a.offlineVisualReferencePngBase64 != null || a.checkpointFacingDegrees != null).toList()
+        : const <AnchorPoint>[];
     final arrived = start.id == widget.destination.nodeId;
     final visibleLegIndices = <int>[
       for (var i = 0; i < route.legs.length; i++)
@@ -234,21 +267,32 @@ class _RouteScreenState extends State<RouteScreen> {
           const SizedBox(height: 6),
           Text(
             arrived
-                ? 'You are at the destination.'
-                : '${start.label} → ${end.label}',
+                ? widget.requireOfflineCheckpoint
+                    ? 'The selected start is your destination.'
+                    : 'You are at the destination.'
+                : '${anchor?.label ?? start.label} → ${end.label}',
             style: TextStyle(
               color: arrived ? const Color(0xFF3DDC97) : Colors.white54,
               fontWeight: arrived ? FontWeight.w700 : FontWeight.normal,
             ),
           ),
           const SizedBox(height: 14),
-          _AnchorCard(
-            anchor: anchor,
-            manualStartLabel: start.label,
-            onScan: _scanCheckpoint,
-          ),
+          if (photos.length > 1 || (photos.isNotEmpty && anchor?.offlineCheckpointReady != true))
+            EntrancePhotos(
+              starts: photos,
+              selectedId: anchor?.id,
+              onSelected: _previewFrom,
+            )
+          else
+            _AnchorCard(
+              anchor: anchor,
+              manualStartLabel: start.label,
+              onScan: _scanCheckpoint,
+            ),
           const SizedBox(height: 14),
-          if (!_liveArAllowed)
+          if (arrived && widget.requireOfflineCheckpoint)
+            const Text('Choose a different start to preview a walk.')
+          else if (!_liveArAllowed)
             Card(
               child: Padding(
                 padding: EdgeInsets.all(15),
@@ -279,6 +323,11 @@ class _RouteScreenState extends State<RouteScreen> {
                           : 'AR localization is not available for this route.',
                 ),
               ),
+            )
+          else if (anchor?.offlineSceneBase64 != null && _search.candidates.length > 1)
+            const Text(
+              'In AR, aim at any saved 3D entrance and slide your phone slightly. '
+              'The route starts from the view the camera verifies.',
             )
           else if (anchor?.offlineSceneBase64 != null)
             const Card(
@@ -329,7 +378,9 @@ class _RouteScreenState extends State<RouteScreen> {
                       : _openArGuide,
               icon: const Icon(Icons.view_in_ar_rounded),
               label: Text(
-                !_liveArAllowed
+                arrived && widget.requireOfflineCheckpoint
+                    ? 'CHOOSE ANOTHER START'
+                    : !_liveArAllowed
                     ? widget.requireOfflineCheckpoint
                         ? 'AR REQUIRES VERIFIED 3D START + MEASURED HEIGHT'
                         : 'AR ALIGNMENT NOT AVAILABLE'
@@ -358,6 +409,12 @@ class _RouteScreenState extends State<RouteScreen> {
               ),
             ),
           ),
+          if (_report != null)
+            TextButton.icon(
+              onPressed: _copyReport,
+              icon: const Icon(Icons.copy_rounded),
+              label: const Text('Copy last test report'),
+            ),
           const SizedBox(height: 16),
           if (route.crossesFloors) ...[
             const Text(

@@ -123,7 +123,11 @@ void main() {
       native.indexOf('private fun targetAngleDegrees('),
     );
     expect(progress, contains('navigationUserMeasuredUp(local)'));
-    expect(progress, contains('target.upMeters - previous.upMeters'));
+    expect(native, contains('floatArrayOf(it.rightMeters, it.upMeters, it.forwardMeters)'));
+    expect(native, contains('floatArrayOf(local.right, navigationUserMeasuredUp(local), local.forward)'));
+    expect(progress.indexOf('activeRouteIndex = match.index'),
+        lessThan(progress.indexOf('navigationRouteMismatch(local,')));
+    expect(progress, contains('match?.directionTarget(worldPoints)'));
     expect(progress, contains('end.upMeters - userUp'));
     expect(progress, contains('routeDistance(a, b)'));
     expect(native, contains('VERIFIED_3D_START_REQUIRED'));

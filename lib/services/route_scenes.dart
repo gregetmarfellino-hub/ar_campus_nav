@@ -26,6 +26,10 @@ abstract final class RouteScenes {
     for (final a in [start, ...anchors.where((a) => a.id != start.id)]) {
       final index = indices[a.nodeId];
       if (index == null || a.offlineSceneBase64 == null) continue;
+      // A partial local checkpoint has no usable view. Keep it out of
+      // re-lock choices, just as it is excluded from initial recognition.
+      // The selected start above and shared project imports stay strict.
+      if (!a.offlineCheckpointReady) continue;
       EntranceSceneData.checkShared(
         a.offlineSceneBase64,
         a.offlineVisualReferencePngBase64,

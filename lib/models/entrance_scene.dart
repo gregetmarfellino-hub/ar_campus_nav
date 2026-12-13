@@ -30,16 +30,17 @@ abstract final class EntranceSceneData {
         photo == null || photo.length > 940000) {
       throw invalid;
     }
-    final bytes = base64Decode(photo);
-    if (bytes.length < 45) throw invalid;
+    if (!validPhoto(base64Decode(photo))) throw invalid;
+  }
+
+  static bool validPhoto(Uint8List bytes) {
+    if (bytes.length < 45 || bytes.length > 700000) return false;
     final data = ByteData.sublistView(bytes);
-    if (data.getUint32(0) != 0x89504e47 ||
-        data.getUint32(4) != 0x0d0a1a0a ||
-        data.getUint32(12) != 0x49484452 ||
-        data.getUint32(16) < 1 || data.getUint32(16) > 640 ||
-        data.getUint32(20) < 1 || data.getUint32(20) > 640 ||
-        data.getUint32(bytes.length - 8) != 0x49454e44) {
-      throw invalid;
-    }
+    return data.getUint32(0) == 0x89504e47 &&
+        data.getUint32(4) == 0x0d0a1a0a &&
+        data.getUint32(12) == 0x49484452 &&
+        data.getUint32(16) >= 1 && data.getUint32(16) <= 640 &&
+        data.getUint32(20) >= 1 && data.getUint32(20) <= 640 &&
+        data.getUint32(bytes.length - 8) == 0x49454e44;
   }
 }
