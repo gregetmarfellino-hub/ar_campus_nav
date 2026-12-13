@@ -152,6 +152,9 @@ class ArCoreTrackingEngine(
     private var findStartedAt = 0L
     private var findNextAttempt = 0L
     private var guideTitle: TextView? = null
+    private var guideCaption: TextView? = null
+    @Volatile private var installedStartId: String? = null
+    private var regularEntranceSearch = false
     @Volatile private var navigationScanner: EntranceScanner? = null
     private var scenePhotoView: android.widget.ImageView? = null
     @Volatile private var qrPlacementLocked = false
@@ -362,7 +365,7 @@ class ArCoreTrackingEngine(
         val forwardZ: Float,
     )
     private var navigationOfflineExtraReference: OfflineExtraReference? = null
-    private var navigationStartMarkerBitmap: Bitmap? = null
+    @Volatile private var navigationStartMarkerBitmap: Bitmap? = null
 
     // Pass 8.5 robust alignment.
     // Translation is fixed at Point A, but direction is no longer inferred from
@@ -398,7 +401,15 @@ class ArCoreTrackingEngine(
     private var navigationDestination = ""
     private var navigationStartLabel = "Route start"
     private var navigationAnchorLocalized = false
+    private var routeWindow: RouteWindow? = null
+    private var lastProgressLog = 0L
     private var navigationPoints: List<RoutePoint> = emptyList()
+        set(value) {
+            field = value
+            routeWindow = if (navigationHeightAware && value.size >= 2) {
+                RouteWindow(value.map { floatArrayOf(it.rightMeters, it.upMeters, it.forwardMeters) })
+            } else null
+        }
     private var activeRouteIndex = 1
     private var navigationArrivalShown = false
 
@@ -544,9 +555,11 @@ class ArCoreTrackingEngine(
                 return "INVALID_FIND_ME_SCENES"
             }
             findMe = search
+            regularEntranceSearch = search.guide >= 0
             navigationScanner = search.scanner()
             navigationOfflineEnabled = true
-            logOfflineDiagnostic("FIND_ME_STARTED", "places=${search.places.size}")
+            logOfflineDiagnostic(if (regularEntranceSearch) "ENTRANCES" else "FIND_ME_STARTED",
+                "places=${search.places.size} guide=${search.guide}")
             true
         } else if (routeScenes.isNotEmpty()) {
             heightAware && requireVerifiedOffline && configureRouteScenes(routeScenes)
@@ -2267,6 +2280,7 @@ class ArCoreTrackingEngine(
                 if (navigationMode) {
                     if (!navigationTrackingLost) {
                         navigationTrackingLost = true
+                        routeWindow?.reset()
                         navigationScanner?.let { navigationScanner = it.fresh() }
                         navigationTrackingLostAtNanos = frame.timestamp
                         if (navigationOfflineEnabled) {
@@ -2548,7 +2562,14 @@ class ArCoreTrackingEngine(
                 }
 
                 val worldPoints = routeWorldPoints()
+                val match = if (navigationHeightAware) {
+                    val window = routeWindow ?: return
+                    window.locate(activeRouteIndex,
+                        floatArrayOf(local.right, navigationUserMeasuredUp(local), local.forward),
+                        frame.timestamp)
+                } else null
                 updateNavigationProgress(
+                    match = match,
                     currentPose = currentPose,
                     local = local,
                     worldPoints = worldPoints,
@@ -2562,7 +2583,8 @@ class ArCoreTrackingEngine(
                     if (navigationHeightAware) {
                         // Clip the measured route, including long individual
                         // segments, to a genuinely local metric window.
-                        val chunk = localRouteRibbon(worldPoints, local)
+                        val chunk = RouteWindow.ribbon(worldPoints,
+                            navigationWorldAnchor?.pose?.translation ?: return, match ?: return)
                         if (chunk != null) {
                             breadcrumbRenderer.draw(
                                 camera, chunk.points, 1, null, null,
@@ -2877,6 +2899,8 @@ class ArCoreTrackingEngine(
         navigationScanner = EntranceScanner(scene.model)
         mainHandler.post {
             if (selectedScene !== scene || !navigationMode) return@post
+            guideCaption?.visibility = View.GONE
+            scenePhotoView?.setOnClickListener(null)
             scenePhotoView?.visibility = View.VISIBLE
             scenePhotoView?.setImageBitmap(scene.preview())
             scenePhotoView?.contentDescription = "Saved view of " + scene.label
@@ -2896,6 +2920,9 @@ class ArCoreTrackingEngine(
         findStartedAt = 0L
         findNextAttempt = 0L
         guideTitle = null
+        guideCaption = null
+        installedStartId = null
+        regularEntranceSearch = false
         navigationScanner = null
         selectedScene = null
         requestedScene = null
@@ -3315,6 +3342,26 @@ class ArCoreTrackingEngine(
         return true
     }
 
+    // Main thread only. A delayed photo response must never replace a
+    // newer selection, overwrite a checkpoint scan or revive a closed guide.
+    private fun showEntrancePhoto(search: FindMe, index: Int) {
+        if (findMe !== search || search.guide < 0 || index == search.displayed) return
+        val place = search.places.getOrNull(index) ?: return
+        search.displayed = index
+        scenePhotoView?.apply {
+            setImageDrawable(null)
+            contentDescription = "Saved view of ${place.label}. Tap for next photo."
+            visibility = View.VISIBLE
+        }
+        val level = if (place.floor < 0) "B${-place.floor}" else "F${place.floor}"
+        guideCaption?.text = "${place.label} • $level\nTap for next photo"
+        search.image(place, "photo") { png ->
+            if (findMe === search && search.displayed == index && navigationMode) {
+                scenePhotoView?.setImageBitmap(BitmapFactory.decodeByteArray(png, 0, png.size))
+            }
+        }
+    }
+
     // Keep one ARCore session throughout recognition and path selection.
     // Flutter owns the route graph. The render thread alone installs the pose.
     private fun tryFindMe(
@@ -3355,6 +3402,7 @@ class ArCoreTrackingEngine(
             val place = pending.place
             val label = place.label + " • " + if (place.floor < 0) "B${-place.floor}" else "F${place.floor}"
             if (answer.arrived) {
+                installedStartId = place.id
                 navigationArrivalShown = true
                 navigationOfflineTotalAcceptedLocks++
                 markOfflineScanLocked()
@@ -3373,6 +3421,7 @@ class ArCoreTrackingEngine(
                 return
             }
             routeScenes = answer.scenes
+            installedStartId = place.id
             selectedScene = target
             navigationScanner = EntranceScanner(target.model)
             findMe = null
@@ -3384,6 +3433,16 @@ class ArCoreTrackingEngine(
             mainHandler.post {
                 if (navigationMode && selectedScene === target) {
                     guideTitle?.text = "$label → $navigationDestination"
+                    if (search.guide >= 0) {
+                        search.image(place, "virtualQr") { png ->
+                            if (navigationMode && routeScenes.firstOrNull() === target) {
+                                BitmapFactory.decodeByteArray(png, 0, png.size)?.let {
+                                    qrPlacementRenderer.setBitmap(it)
+                                    navigationStartMarkerBitmap = it
+                                }
+                            }
+                        }
+                    }
                     setNavigationAlignedUi()
                 }
             }
@@ -3426,6 +3485,9 @@ class ArCoreTrackingEngine(
         setNavigationHud(sample.hint)
         mainHandler.post {
             if (navigationScanner !== scanner || navigationAligned) return@post
+            if (place != null && !sample.ambiguous && sample.count >= 2) {
+                showEntrancePhoto(search, sample.candidate)
+            }
             navigationScanProgressLabel?.text = label
             navigationScanProgressBar?.progress = minOf(90, sample.count*18)
         }
@@ -4564,6 +4626,8 @@ class ArCoreTrackingEngine(
     }
 
     private fun resetNavigationContinuity() {
+        routeWindow?.reset()
+        lastProgressLog = 0L
         navigationTrackingLost = false
         navigationTrackingLostAtNanos = 0L
         navigationPositionUncertain = false
@@ -4709,7 +4773,7 @@ class ArCoreTrackingEngine(
         setNavigationArrowVisible(false)
         mainHandler.post {
             navigationStatusText?.text =
-                "POSITION UNCERTAIN — STOP WALKING\\n$detail\\n" +
+                "POSITION UNCERTAIN — STOP WALKING\n$detail\n" +
                     if (routeScenes.isNotEmpty()) {
                         "Stop and scan a saved checkpoint to restore the route."
                     } else if (navigationOfflineEnabled) {
@@ -4884,61 +4948,6 @@ class ArCoreTrackingEngine(
             return false
         }
         return true
-    }
-
-    private data class LocalRouteRibbon(
-        val points: List<FloatArray>, val reachesDestination: Boolean,
-    )
-
-    /**
-     * Stream no more than 4 m of upcoming saved polyline. Start at the
-     * projection onto the ordered active segment, not at an arbitrary
-     * camera position. Clip even a single very long simplified edge.
-     * The entire visible ribbon stays within 7.5 m of its local anchor.
-     */
-    private fun localRouteRibbon(
-        worldPoints: List<FloatArray>, local: LocalPosition,
-    ): LocalRouteRibbon? {
-        val anchor = navigationWorldAnchor ?: return null
-        if (worldPoints.size < 2) return null
-        val index = activeRouteIndex.coerceIn(1, worldPoints.lastIndex)
-        val a = navigationPoints[index - 1]
-        val b = navigationPoints[index]
-        val dx = b.rightMeters - a.rightMeters
-        val df = b.forwardMeters - a.forwardMeters
-        val du = b.upMeters - a.upMeters
-        val len2 = dx * dx + df * df + du * du
-        val t = if (len2 < 0.000001f) 0f else (
-            ((local.right - a.rightMeters) * dx +
-                (local.forward - a.forwardMeters) * df +
-                (navigationUserMeasuredUp(local) - a.upMeters) * du) / len2
-            ).coerceIn(0f, 1f)
-        fun lerp(p: FloatArray, q: FloatArray, f: Float): FloatArray =
-            FloatArray(3) { p[it] + (q[it] - p[it]) * f }
-        var previous = lerp(worldPoints[index - 1], worldPoints[index], t)
-        var budget = minOf(4f, 7.5f - vectorDistance(anchor.pose.translation, previous))
-        if (budget <= 0.05f) return null
-        val visible = mutableListOf(previous)
-        for (i in index..worldPoints.lastIndex) {
-            val target = worldPoints[i]
-            val length = vectorDistance(previous, target)
-            if (length <= 0.0001f) {
-                if (i == worldPoints.lastIndex) {
-                    return LocalRouteRibbon(visible + listOf(target), true)
-                }
-                continue
-            }
-            if (length > budget) {
-                visible.add(lerp(previous, target, budget / length))
-                return LocalRouteRibbon(visible, false)
-            }
-            visible.add(target)
-            budget -= length
-            previous = target
-            if (i == worldPoints.lastIndex) return LocalRouteRibbon(visible, true)
-            if (budget <= 0.0001f) return LocalRouteRibbon(visible, false)
-        }
-        return null
     }
 
     private fun navigationAnchorLocalPoint(
@@ -5171,7 +5180,12 @@ class ArCoreTrackingEngine(
             navigationPoints[currentIndex - 1],
             navigationPoints[currentIndex],
         )
-        var nearestPathDistance = Float.MAX_VALUE
+        var nearestPathDistance = currentSegmentDistance
+        // The active segment already proves proximity on normal frames.
+        if (navigationHeightAware && currentSegmentDistance <= 1.25f) {
+            navigationRouteMismatchSinceNanos = 0L
+            return false
+        }
         for (i in 1 until navigationPoints.size) {
             val distance = routeSegmentDistance(
                 local.right,
@@ -5198,6 +5212,8 @@ class ArCoreTrackingEngine(
         }
         if (navigationRouteMismatchSinceNanos == 0L) {
             navigationRouteMismatchSinceNanos = timestampNanos
+            logOfflineDiagnostic("POSITION_CHECK",
+                "next=$currentIndex activeError=$currentSegmentDistance nearest=$nearestPathDistance userUp=$userUp")
         }
         val hold = if (navigationHeightAware) 2_000_000_000L
             else navigationRouteMismatchHoldNanos
@@ -5224,16 +5240,14 @@ class ArCoreTrackingEngine(
                 " nextIndex=$activeRouteIndex",
         )
         showNavigationPositionUncertain(
-            "Saved path and current AR position disagree for several " +
-                "seconds. Following the old waypoint could lead you " +
-                "the wrong way. Stop and re-localize at a known checkpoint; " +
-                "do not trust the remaining-distance estimate.",
+            "Your position no longer matches this part of the path.",
         )
         emitStatus("ROUTE_PROGRESS_MISMATCH")
         return true
     }
 
     private fun updateNavigationProgress(
+        match: RouteWindow.Match?,
         currentPose: Pose,
         local: LocalPosition,
         worldPoints: List<FloatArray>,
@@ -5241,52 +5255,44 @@ class ArCoreTrackingEngine(
     ) {
         if (navigationPoints.isEmpty() || worldPoints.isEmpty()) return
 
-        // A nearby node is NOT proof that the user has followed the path.
-        // On switchbacks, short steps and corridor turns, the old 1.15 m
-        // radius could skip several future nodes and point the guide sideways.
-        // Progress along the CURRENT segment, preserving the recorded order.
         val userUp = navigationUserMeasuredUp(local)
-        val firstTarget = navigationPoints[activeRouteIndex]
-        val initialX = firstTarget.rightMeters - local.right
-        val initialF = firstTarget.forwardMeters - local.forward
-        val initialU = if (navigationHeightAware) firstTarget.upMeters - userUp else 0f
-        if (navigationHeightAware && navigationRouteMismatch(local,
-                sqrt(initialX * initialX + initialF * initialF + initialU * initialU),
-                timestampNanos)) return
-        var advanced = 0
-        while (activeRouteIndex < navigationPoints.lastIndex && advanced < 6) {
-            val previous = navigationPoints[activeRouteIndex - 1]
+        if (match != null) {
+            // Resolve a rounded turn BEFORE testing disagreement. The old
+            // order could permanently hold the target behind the visitor.
+            val old = activeRouteIndex
+            activeRouteIndex = match.index
             val target = navigationPoints[activeRouteIndex]
-            val sx = target.rightMeters - previous.rightMeters
-            val sf = target.forwardMeters - previous.forwardMeters
-            val su = if (navigationHeightAware)
-                target.upMeters - previous.upMeters else 0f
-            val squaredLength = sx * sx + sf * sf + su * su
-            if (squaredLength < 0.0001f) {
+            val next = vectorDistance(
+                floatArrayOf(local.right, userUp, local.forward),
+                floatArrayOf(target.rightMeters, target.upMeters, target.forwardMeters))
+            if (navigationRouteMismatch(local, next, timestampNanos)) return
+            if (timestampNanos - lastProgressLog >= 1_000_000_000L || old != match.index) {
+                lastProgressLog = timestampNanos
+                logOfflineDiagnostic(if (old == match.index) "PROGRESS" else "SEGMENT",
+                    "index=$old->${match.index} fraction=${match.fraction} userUp=$userUp " +
+                        "error=${match.error} remaining=${match.remaining} rise=${match.rise}")
+            }
+        } else {
+            // Legacy flat routes retain their original progression rule.
+            var advanced = 0
+            while (activeRouteIndex < navigationPoints.lastIndex && advanced < 6) {
+                val previous = navigationPoints[activeRouteIndex - 1]
+                val target = navigationPoints[activeRouteIndex]
+                val sx = target.rightMeters - previous.rightMeters
+                val sf = target.forwardMeters - previous.forwardMeters
+                val squaredLength = sx * sx + sf * sf
+                if (squaredLength >= 0.0001f) {
+                    val ux = local.right - previous.rightMeters
+                    val uf = local.forward - previous.forwardMeters
+                    val along = (ux * sx + uf * sf) / squaredLength
+                    val clamped = along.coerceIn(0f, 1f)
+                    val lx = ux - clamped * sx
+                    val lf = uf - clamped * sf
+                    if (along < 0.85f || sqrt(lx * lx + lf * lf) > 0.65f) break
+                }
                 activeRouteIndex++
                 advanced++
-                continue
             }
-
-            val ux = local.right - previous.rightMeters
-            val uf = local.forward - previous.forwardMeters
-            val uu = if (navigationHeightAware)
-                userUp - previous.upMeters else 0f
-            val along = (ux * sx + uf * sf + uu * su) / squaredLength
-            val clamped = along.coerceIn(0f, 1f)
-            val lateralX = ux - clamped * sx
-            val lateralF = uf - clamped * sf
-            val lateralU = uu - clamped * su
-            val lateral = sqrt(
-                lateralX * lateralX + lateralF * lateralF +
-                    lateralU * lateralU,
-            )
-
-            // Do not confuse overlapping staircase turns on two levels.
-            val tolerance = if (navigationHeightAware) 0.85f else 0.65f
-            if (along < 0.85f || lateral > tolerance) break
-            activeRouteIndex++
-            advanced++
         }
 
         // Destination requires actually approaching the final endpoint;
@@ -5308,7 +5314,7 @@ class ArCoreTrackingEngine(
             }
         }
 
-        val targetPoint = worldPoints[activeRouteIndex]
+        val targetPoint = match?.directionTarget(worldPoints) ?: worldPoints[activeRouteIndex]
         val targetAngle = targetAngleDegrees(
             cameraPose = currentPose,
             targetPoint = targetPoint,
@@ -5332,11 +5338,13 @@ class ArCoreTrackingEngine(
             return
         }
 
-        var remaining = nextDistance
-        for (i in activeRouteIndex until navigationPoints.lastIndex) {
-            val a = navigationPoints[i]
-            val b = navigationPoints[i + 1]
-            remaining += routeDistance(a, b)
+        var remaining = match?.remaining ?: nextDistance
+        if (match == null) {
+            for (i in activeRouteIndex until navigationPoints.lastIndex) {
+                val a = navigationPoints[i]
+                val b = navigationPoints[i + 1]
+                remaining += routeDistance(a, b)
+            }
         }
 
         val nextLabel = if (target.semantic && target.label != "Recorded path") {
@@ -5353,7 +5361,7 @@ class ArCoreTrackingEngine(
         }
 
         val heightHint = if (navigationHeightAware) {
-            val vertical = target.upMeters - userUp
+            val vertical = match?.rise ?: (target.upMeters - userUp)
             // Floor labels may be placed at the TOP of a staircase. Show
             // the approaching floor, not "ASCEND TO Floor 1" while on stairs.
             val currentLabelFloor = navigationPoints[
@@ -5367,15 +5375,17 @@ class ArCoreTrackingEngine(
                 "Basement ${-nextLabelFloor}"
             } else "Floor $nextLabelFloor"
             when {
-                vertical > 0.65f ->
-                    "ASCEND TO $level • ${"%.1f".format(vertical)} m higher"
-                vertical < -0.65f ->
-                    "DESCEND TO $level • ${"%.1f".format(-vertical)} m lower"
+                vertical > 0.65f -> "Path climbs • toward $level"
+                vertical < -0.65f -> "Path descends • toward $level"
                 else -> "Approaching $level"
             }
         } else ""
+        if (match != null) {
+            setNavigationHud("$heightHint\nFollow the blue path • $direction\n" +
+                "Remaining: ${"%.1f".format(remaining)} m")
+            return
+        }
         setNavigationHud(
-            (if (navigationHeightAware) "$heightHint\n" else "") +
                 "Next: $nextLabel • ${"%.1f".format(nextDistance)} m • $direction\n" +
                 "Remaining: ${"%.1f".format(remaining)} m",
         )
@@ -5595,8 +5605,11 @@ class ArCoreTrackingEngine(
         )
 
         val topCard = TextView(activity).apply {
-            text = if (findMe != null) "FIND ME\nTo $navigationDestination"
-                else "AR GUIDE\n${navigationPoints.firstOrNull()?.label ?: "Start"} → $navigationDestination"
+            text = when {
+                regularEntranceSearch -> "AR GUIDE\nAny saved entrance → $navigationDestination"
+                findMe != null -> "FIND ME\nTo $navigationDestination"
+                else -> "AR GUIDE\n$navigationStartLabel → $navigationDestination"
+            }
             setTextColor(Color.WHITE)
             textSize = 17f
             setPadding(dp(16), dp(12), dp(16), dp(12))
@@ -5710,7 +5723,21 @@ class ArCoreTrackingEngine(
             scenePhotoView = photo
             scanCard.addView(photo, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120)))
         }
-        if (selectedScene != null && navigationStartMarkerBitmap != null) {
+        findMe?.takeIf { it.guide >= 0 }?.let { search ->
+            guideCaption = TextView(activity).apply {
+                textSize = 12f
+                setTextColor(0xFFB8D6FF.toInt())
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setOnClickListener {
+                    showEntrancePhoto(search, (search.displayed + 1) % search.places.size)
+                }
+            }
+            scanCard.addView(guideCaption)
+            scenePhotoView?.setOnClickListener { guideCaption?.performClick() }
+            showEntrancePhoto(search, search.guide)
+        }
+        if (regularEntranceSearch || (selectedScene != null && navigationStartMarkerBitmap != null)) {
             addSceneQrToggle(overlay, Gravity.TOP or Gravity.START, 112)
         }
         val scanLabel = TextView(activity).apply {
@@ -6114,15 +6141,19 @@ class ArCoreTrackingEngine(
     }
 
     private fun emitStatus(state: String) {
-        if (state == "NAV_CLOSED" && (findMe != null || findStartedAt != 0L)) {
+        if (state == "NAV_CLOSED" && navigationOfflineEnabled) {
+            val mode = if (!regularEntranceSearch && (findMe != null || findStartedAt != 0L))
+                "Find Me" else "AR Guide"
             val summary = buildString {
-                appendLine("AR Campus V25 • Find Me → $navigationDestination")
+                appendLine("AR Campus V26 • $mode → $navigationDestination")
                 appendLine("Verified starts: $navigationOfflineTotalAcceptedLocks, arrived: $navigationArrivalShown")
                 synchronized(navigationOfflineDiagnosticLines) {
                     for (line in navigationOfflineDiagnosticLines) appendLine(line)
                 }
             }
-            emit(mapOf("type" to "status", "tracking" to state, "message" to summary))
+            val data = mutableMapOf("type" to "status", "tracking" to state, "message" to summary)
+            installedStartId?.let { data["start_id"] = it }
+            emit(data)
             return
         }
         emit(

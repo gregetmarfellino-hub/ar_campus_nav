@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel, MissingPluginException;
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/anchor_point.dart';
@@ -14,6 +15,7 @@ import '../models/venue.dart';
 import '../services/ar_pose_service.dart';
 import '../services/ar_route_coordinates.dart';
 import '../services/route_scenes.dart';
+import '../services/find_me.dart';
 import '../services/anchor_codec.dart';
 import '../services/route_engine.dart';
 import '../services/visual_anchor_spec.dart';
@@ -24,11 +26,13 @@ class ArNavigationResult {
     required this.route,
     required this.anchor,
     required this.mapToCompassOffset,
+    this.report,
   });
 
   final RouteResult route;
   final AnchorPoint? anchor;
   final double? mapToCompassOffset;
+  final String? report;
 }
 
 /// Pass 7 world-space AR navigation.
@@ -44,6 +48,7 @@ class ArNavigationScreen extends StatefulWidget {
     required this.initialRoute,
     this.initialAnchor,
     this.initialMapToCompassOffset,
+    this.ar = const ArPoseService(),
   });
 
   final Venue venue;
@@ -51,13 +56,56 @@ class ArNavigationScreen extends StatefulWidget {
   final RouteResult initialRoute;
   final AnchorPoint? initialAnchor;
   final double? initialMapToCompassOffset;
+  final ArPoseService ar;
 
   @override
   State<ArNavigationScreen> createState() => _ArNavigationScreenState();
 }
 
 class _ArNavigationScreenState extends State<ArNavigationScreen> {
-  final ArPoseService _ar = const ArPoseService();
+  ArPoseService get _ar => widget.ar;
+  static const _channel = MethodChannel('ar_campus_nav/find_me');
+  late final _search = FindMe(widget.venue);
+  bool _searchActive = false;
+  String? _report;
+
+  // The selected photo is just a hint. Defer the route and optional QR
+  // until the camera has verified the actual entrance and its heading.
+  void _listenForEntrance() {
+    _searchActive = true;
+    _channel.setMethodCallHandler((call) async {
+      if (!mounted || !_searchActive || _nativeClosed) {
+        throw MissingPluginException();
+      }
+      final args = call.arguments as Map;
+      final id = args['id'] as String;
+      try {
+        final anchor = _search.candidates.singleWhere((a) => a.id == id);
+        if (call.method == 'photo') {
+          return base64Decode(anchor.offlineVisualReferencePngBase64!);
+        }
+        if (call.method == 'virtualQr') {
+          return await _visualAnchorPng(anchor);
+        }
+        if (call.method != 'route') throw MissingPluginException();
+        return _search.resolve(
+          id: id,
+          destination: widget.destination.nodeId,
+          right: (args['right'] as num).toDouble(),
+          forward: (args['forward'] as num).toDouble(),
+          up: (args['up'] as num).toDouble(),
+        );
+      } on StateError {
+        return {'message': 'No continuous route from here to ${widget.destination.name}. Try another entrance.'};
+      }
+    });
+  }
+
+  void _stopSearch() {
+    if (!_searchActive) return;
+    _searchActive = false;
+    _channel.setMethodCallHandler(null);
+  }
   final AnchorCodec _anchorCodec = const AnchorCodec();
   final RouteEngine _routeEngine = const RouteEngine();
 
@@ -84,6 +132,19 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
 
         if (pose.tracking == 'NAV_CLOSED') {
           _nativeClosed = true;
+          _report = pose.errorMessage;
+          // A route request alone is provisional. Use only a start the
+          // native session actually installed, never a stale scan reply.
+          if (_searchActive && pose.startId != null) {
+            try {
+              final anchor = _search.candidates.singleWhere((a) => a.id == pose.startId);
+              _route = _search.routeFrom(anchor, widget.destination.nodeId);
+              _anchor = anchor;
+            } on StateError {
+              // An unknown ID cannot overwrite the last valid preview.
+            }
+          }
+          _stopSearch();
           _finish();
           return;
         }
@@ -382,7 +443,13 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
     }
 
     try {
-      final scenes = offlineAnchor == null
+      _stopSearch();
+      final automatic = offlineAnchor?.offlineSceneBase64 != null &&
+          _search.candidates.length > 1;
+      final findScenes = automatic
+          ? _search.searchData(guideId: offlineAnchor!.id)
+          : const <Map<String, dynamic>>[];
+      final scenes = offlineAnchor == null || automatic
           ? const <Map<String, dynamic>>[]
           : RouteScenes.build(
               nodes: _route.nodes,
@@ -390,7 +457,9 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
               anchors: widget.venue.anchors,
             );
       Uint8List? visualPng;
-      if (scenes.isNotEmpty && offlineAnchor != null) {
+      if (automatic) {
+        _listenForEntrance();
+      } else if (scenes.isNotEmpty && offlineAnchor != null) {
         // The virtual marker is a display preference, never a source of pose.
         try {
           visualPng = await _visualAnchorPng(offlineAnchor);
@@ -401,7 +470,7 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
         visualPng = await _visualAnchorPng(visualAnchor);
       }
       Uint8List? offlineReferencePng;
-      if (offlineAnchor != null && scenes.isEmpty) {
+      if (offlineAnchor != null && scenes.isEmpty && !automatic) {
         try {
           offlineReferencePng = base64Decode(
             offlineAnchor.offlineVisualReferencePngBase64!,
@@ -413,12 +482,13 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
 
       final result = await _ar.startNavigation(
         destinationName: widget.destination.name,
-        startLabel: _route.nodes.first.label,
-        anchorLocalized: _anchor != null,
+        startLabel: _anchor?.label ?? _route.nodes.first.label,
+        anchorLocalized: !automatic && _anchor != null,
         requireVerifiedOffline: _anchor?.offlineCheckpointReady == true,
         heightAware: _anchor?.offlineCheckpointReady == true &&
             _route.hasMeasured3DContinuity,
-        points: points,
+        points: automatic ? const [] : points,
+        findScenes: findScenes,
         visualAnchorPng: visualPng,
         visualAnchorWidthMeters: visualAnchor == null
             ? null
@@ -443,6 +513,8 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
 
       setState(() {
         _status = switch (result) {
+          'STARTED' when automatic =>
+            'Aim at any saved entrance. Wait for the camera to verify the view.',
           'STARTED' when scenes.isNotEmpty =>
             'Match the guide photo and move your phone slightly sideways. '
             'Wait for the route before walking.',
@@ -595,12 +667,14 @@ class _ArNavigationScreenState extends State<ArNavigationScreen> {
         route: _route,
         anchor: _anchor,
         mapToCompassOffset: widget.initialMapToCompassOffset,
+        report: _report,
       ),
     );
   }
 
   @override
   void dispose() {
+    _stopSearch();
     _poseSubscription?.cancel();
     if (!_nativeClosed) {
       unawaited(_ar.stopNavigation());

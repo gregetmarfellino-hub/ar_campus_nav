@@ -16,6 +16,7 @@ curl -fsSL https://dl.google.com/dl/android/maven2/com/google/ar/core/1.46.0/cor
 src=android/app/src/main/java/com/example/ar_campus_nav
 cp="$work:$work/desktop.jar:$work/ar.jar"
 java -m jdk.compiler/com.sun.tools.javac.Main -cp "$cp" -d "$work" \
-    "$src/EntranceScene.java" "$src/SceneTransforms.java" tool/scene_test/*.java
+    "$src/EntranceScene.java" "$src/SceneTransforms.java" "$src/RouteWindow.java" tool/scene_test/*.java
 java -cp "$cp" com.example.ar_campus_nav.EntranceSceneTest
 java -cp "$cp" com.example.ar_campus_nav.RoutePoseTest
+java -cp "$cp" com.example.ar_campus_nav.RouteWindowTest

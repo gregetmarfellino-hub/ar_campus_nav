@@ -15,6 +15,20 @@ internal class FindMe(raw: List<Map<String, Any?>>, private val channel: MethodC
     }
     fun scanner() = EntranceScanner(candidates = places.map { it.model })
 
+    // Guide images are optional UI. Transfer one at a time and never feed
+    // a suggested photo or a virtual QR into geometric recognition.
+    val guide = raw.indexOfFirst { it["guide"] == true }
+    var displayed = -1
+    fun image(place: Place, method: String, show: (ByteArray) -> Unit) {
+        channel.invokeMethod(method, mapOf("id" to place.id), object : MethodChannel.Result {
+            override fun success(result: Any?) {
+                if (result is ByteArray && result.size in 1..700_000) show(result)
+            }
+            override fun error(code: String, message: String?, details: Any?) {}
+            override fun notImplemented() {}
+        })
+    }
+
     data class Answer(
         val message: String? = null,
         val arrived: Boolean = false,

@@ -12,7 +12,7 @@ void main() {
     expect(mapPose, contains('-offset[0], -offset[1], -offset[2]'));
     final handoff = source.substring(
       source.indexOf('private fun updateLocalRouteAnchor('),
-      source.indexOf('private data class LocalRouteRibbon('),
+      source.indexOf('private fun navigationAnchorLocalPoint('),
     );
     expect(handoff, contains('distance >= 3f'));
     expect(handoff, contains('navigationPendingStableFrames >= 3'));
@@ -26,13 +26,11 @@ void main() {
 
   test('V21 clips the actual path and never labels an artificial endpoint as destination', () {
     final source = File('android/app/src/main/kotlin/com/example/ar_campus_nav/ArCoreTrackingEngine.kt').readAsStringSync();
-    final ribbon = source.substring(
-      source.indexOf('private fun localRouteRibbon('),
-      source.indexOf('private fun navigationAnchorLocalPoint('),
-    );
-    expect(ribbon, contains('minOf(4f, 7.5f - vectorDistance'));
-    expect(ribbon, contains('lerp(previous, target, budget / length)'));
-    expect(ribbon, contains('LocalRouteRibbon(visible, false)'));
+    final ribbon = File('android/app/src/main/java/com/example/ar_campus_nav/RouteWindow.java').readAsStringSync();
+    expect(source, contains('RouteWindow.ribbon(worldPoints,'));
+    expect(ribbon, contains('RADIUS = 7.5f'));
+    expect(ribbon, contains('exitFraction(prev,target,anchor,len)'));
+    expect(ribbon, contains('new Ribbon(points,false)'));
     expect(source, contains('drawDestination = chunk.reachesDestination'));
   });
 }

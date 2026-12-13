@@ -20,6 +20,7 @@ class ArPose {
     this.qw = 1,
     this.timestampNanos = 0,
     this.errorCode,
+    this.startId,
     this.errorMessage,
   });
 
@@ -35,6 +36,7 @@ class ArPose {
   final double qw;
   final int timestampNanos;
   final String? errorCode;
+  final String? startId;
   final String? errorMessage;
 
   bool get isTracking => tracking == 'TRACKING';
@@ -59,6 +61,7 @@ class ArPose {
     }
 
     return ArPose(
+      startId: event['start_id'] as String?,
       tracking: (event['tracking'] ?? 'UNKNOWN').toString(),
       x: number('x'),
       y: number('y'),
@@ -120,7 +123,8 @@ class VisualQrPlacement {
   bool get hasOfflineReference =>
       offlineReferencePng?.isNotEmpty == true &&
       (offlineScene != null
-          ? EntranceSceneData.valid(offlineScene!)
+          ? EntranceSceneData.valid(offlineScene!) &&
+              EntranceSceneData.validPhoto(offlineReferencePng!)
           : _hasMeasuredImage);
 
   bool get _hasMeasuredImage =>

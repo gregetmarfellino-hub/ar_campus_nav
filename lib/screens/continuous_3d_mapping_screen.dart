@@ -528,21 +528,29 @@ class _Continuous3DMappingScreenState
 
   /// Keep naming optional and open the camera immediately.
   /// A cancelled/empty name uses a safe default rather than losing captured AR.
-  Future<String> _nameOfflineCheckpoint(String suggested) async {
+  Future<String> _nameOfflineCheckpoint(String suggested, Uint8List photo) async {
     var value = suggested;
     final chosen = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Name this entrance'),
-        content: TextFormField(
-          autofocus: true,
-          initialValue: suggested,
-          maxLength: 80,
-          decoration: const InputDecoration(
-            labelText: 'Entrance / checkpoint name',
-            helperText: 'The guide photo travels with the map.',
-          ),
-          onChanged: (name) => value = name,
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.memory(photo, height: 118, fit: BoxFit.contain,
+                semanticLabel: 'Guide photo for this entrance'),
+            const SizedBox(height: 10),
+            TextFormField(
+              initialValue: suggested,
+              maxLength: 80,
+              decoration: const InputDecoration(
+                labelText: 'Entrance / checkpoint name',
+                helperText: 'This photo travels with the map.',
+              ),
+              onChanged: (name) => value = name,
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -611,7 +619,7 @@ class _Continuous3DMappingScreenState
       );
       if (!mounted || !_recording) return;
       if (placement == null) return;
-      if (!placement.hasOfflineReference ||
+      if (!placement.hasOfflineReference || placement.offlineScene == null ||
           !placement.rightMeters.isFinite ||
           !placement.forwardMeters.isFinite ||
           !placement.upMeters.isFinite ||
@@ -622,7 +630,17 @@ class _Continuous3DMappingScreenState
       }
 
       // The native AR camera has closed before this optional naming step.
-      final label = await _nameOfflineCheckpoint(defaultLabel);
+      final photo = placement.offlineReferencePng!;
+      // Require a decodable frame for every placement, even after the first.
+      final codec = await ui.instantiateImageCodec(photo);
+      try {
+        final frame = await codec.getNextFrame();
+        frame.image.dispose();
+      } finally {
+        codec.dispose();
+      }
+      if (!mounted || !_recording) return;
+      final label = await _nameOfflineCheckpoint(defaultLabel, photo);
       if (!mounted || !_recording) return;
       setState(() {
         // At an empty start, scanning may require a small step sideways.
@@ -657,11 +675,8 @@ class _Continuous3DMappingScreenState
         checkpointForwardMeters: placement.forwardMeters,
         checkpointUpMeters: placement.upMeters,
         anchorFacingDegrees: placement.facingDegrees,
-        offlineSceneBase64: placement.offlineScene == null
-            ? null
-            : base64Encode(placement.offlineScene!),
-        offlineVisualReferencePngBase64:
-            base64Encode(placement.offlineReferencePng!),
+        offlineSceneBase64: base64Encode(placement.offlineScene!),
+        offlineVisualReferencePngBase64: base64Encode(photo),
         offlineVisualReferenceWidthMeters: placement.offlineReferenceWidthMeters,
         offlineVisualStartOffsetX: placement.offlineStartOffsetX,
         offlineVisualStartOffsetY: placement.offlineStartOffsetY,

@@ -5,6 +5,7 @@ import '../models/anchor_point.dart';
 import '../models/destination.dart';
 import '../models/entrance_scene.dart';
 import '../models/venue.dart';
+import '../models/route_result.dart';
 import 'ar_route_coordinates.dart';
 import 'route_engine.dart';
 import 'route_scenes.dart';
@@ -50,7 +51,8 @@ class FindMe {
     ];
   }
 
-  List<Map<String, dynamic>> searchData() {
+  /// Regular AR may suggest a guide photo. It never filters recognition.
+  List<Map<String, dynamic>> searchData({String? guideId}) {
     final nodes = {for (final n in venue.nodes) n.id: n};
     if (candidates.isEmpty) {
       throw const FormatException('Add a 3D entrance to this walk first.');
@@ -67,10 +69,24 @@ class FindMe {
       return <String, dynamic>{
         'id': a.id,
         'label': a.label,
+        if (a.id == guideId) 'guide': true,
         'floor': a.floor,
         'scene': base64Decode(a.offlineSceneBase64!),
       };
     }).toList();
+  }
+
+  RouteResult routeFrom(AnchorPoint anchor, String destination) {
+    final route = const RouteEngine().shortestPath(
+      venue: venue,
+      startNodeId: anchor.nodeId,
+      destinationNodeId: destination,
+      measuredOnly: true,
+    );
+    if (route.legs.isNotEmpty && !route.hasMeasured3DContinuity) {
+      throw StateError('No verified continuous route from this checkpoint.');
+    }
+    return route;
   }
 
   /// Native passes a verified camera position relative to the marker, in
@@ -108,15 +124,7 @@ class FindMe {
 
     // Find usable measured paths even when an unverified preview bridge
     // would be shorter. Never start live guidance on that bridge.
-    final route = const RouteEngine().shortestPath(
-      venue: venue,
-      startNodeId: start.id,
-      destinationNodeId: destination,
-      measuredOnly: true,
-    );
-    if (!route.hasMeasured3DContinuity) {
-      throw StateError('No verified continuous route from this checkpoint.');
-    }
+    final route = routeFrom(anchor, destination);
     final points = ArRouteCoordinates.from3DCheckpointNodes(
       route.nodes,
       checkpointRightMeters: anchor.checkpointRightMeters!,
