@@ -110,6 +110,35 @@ void main() {
       );
     }
   });
+  test('a missing secondary guide cannot hide a usable first entrance', () {
+    const incomplete = AnchorPoint(
+      id: 'bad',
+      label: 'Missing photo',
+      nodeId: 'b',
+      floor: 1,
+      offlineSceneBase64: 'incomplete',
+      checkpointRightMeters: 12,
+      checkpointForwardMeters: 1,
+      checkpointUpMeters: 0,
+      checkpointFacingDegrees: 180,
+    );
+    final usable = _venue.anchors.first;
+    final choices = RouteScenes.build(
+      nodes: preview.nodes,
+      start: usable,
+      anchors: [usable, incomplete],
+    );
+    expect(choices.single['label'], usable.label);
+    expect(
+      () => RouteScenes.build(
+        nodes: preview.nodes.skip(1).toList(),
+        start: incomplete,
+        anchors: [usable, incomplete],
+      ),
+      throwsFormatException,
+    );
+  });
+
   test('two entrances at one node keep separate photos and models', () {
     final other = _door(2, 'a', 0);
     final scenes = RouteScenes.build(

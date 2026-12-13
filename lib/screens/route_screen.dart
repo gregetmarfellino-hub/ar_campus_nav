@@ -290,7 +290,9 @@ class _RouteScreenState extends State<RouteScreen> {
               onScan: _scanCheckpoint,
             ),
           const SizedBox(height: 14),
-          if (!_liveArAllowed)
+          if (arrived && widget.requireOfflineCheckpoint)
+            const Text('Choose a different start to preview a walk.')
+          else if (!_liveArAllowed)
             Card(
               child: Padding(
                 padding: EdgeInsets.all(15),
@@ -376,7 +378,9 @@ class _RouteScreenState extends State<RouteScreen> {
                       : _openArGuide,
               icon: const Icon(Icons.view_in_ar_rounded),
               label: Text(
-                !_liveArAllowed
+                arrived && widget.requireOfflineCheckpoint
+                    ? 'CHOOSE ANOTHER START'
+                    : !_liveArAllowed
                     ? widget.requireOfflineCheckpoint
                         ? 'AR REQUIRES VERIFIED 3D START + MEASURED HEIGHT'
                         : 'AR ALIGNMENT NOT AVAILABLE'

@@ -109,7 +109,10 @@ public final class RouteWindow {
                     break;
                 }
                 int best = -1;
-                float bestError = err-.10f;
+                // Start collecting motion as soon as the next edge fits
+                // slightly better. At a narrow landing the visitor may
+                // finish turning just as the evidence becomes decisive.
+                float bestError = err-.025f;
                 float bestAt = 0;
                 // This small recovery window is independent of drawing range.
                 // Do not skip a long edge, a landing or a distant return flight.
@@ -135,7 +138,8 @@ public final class RouteWindow {
                     pendingTime = now;
                     break;
                 }
-                if (now-pendingTime < 80_000_000L || bestAt-pendingAt < .10f) break;
+                if (bestError > err-.10f || now-pendingTime < 80_000_000L ||
+                        bestAt-pendingAt < .10f) break;
                 i = best;
                 reset();
             }

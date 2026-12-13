@@ -3135,7 +3135,7 @@ class ArCoreTrackingEngine(
 
     private fun copyOfflineDiagnostics() {
         val payload = buildString {
-            appendLine("AR Campus Navigation — V25 offline scan")
+            appendLine("AR Campus Navigation — V26 offline scan")
             appendLine("ARCore world coordinates are session-local; do not compare")
             appendLine("raw XYZ from different app launches as absolute meters.")
             appendLine("Accepted locks: $navigationOfflineTotalAcceptedLocks")

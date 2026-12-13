@@ -1,5 +1,6 @@
 package com.example.ar_campus_nav;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Arrays;
 import java.util.Random;
@@ -43,7 +44,54 @@ public final class RouteWindowTest {
         check(remaining<2.4,"did not reach landing");
     }
 
+    // A 1 m landing between two flights. A visitor with a phone to one
+    // side may have only a short stretch in which to confirm the turn.
+    private static void landing(List<float[]> path, double side, double lift, double speed, int seed) {
+        Random random = new Random(seed);
+        RouteWindow w = new RouteWindow(path);
+        long time = 0;
+        int index = 1;
+        for (int j=1; j<path.size(); j++) {
+            float[] a = path.get(j-1), b = path.get(j);
+            int frames = (int)Math.ceil(distance(a,b)/speed*15);
+            for (int f=0; f<=frames; f++) {
+                time += 66_666_667L;
+                double fraction = (double)f/frames;
+                float[] phone = new float[3];
+                for (int k=0; k<3; k++) {
+                    phone[k] = (float)(a[k]+(b[k]-a[k])*fraction+.015*random.nextGaussian());
+                }
+                phone[0] += side;
+                phone[1] += lift+.04*Math.sin(time/1.6e8);
+                phone[2] += side*.5;
+                Match sample = w.locate(index,phone,time);
+                check(sample.index>=index && sample.index<=j+2,"moved to another flight");
+                check(sample.error<=1.8f,"turn would trigger a position check");
+                index = sample.index;
+            }
+        }
+        check(index==path.size()-1,"missed landing");
+    }
+
+    private static void landingSweep() {
+        List<float[]> path = Arrays.asList(p(-4,0,0),p(0,0,0),p(0,0,.3),p(0,.85,1.5),
+            p(0,1.7,2.9),p(0,1.7,3.55),p(1,1.7,3.55),p(1,1.7,2.9),p(1,2.5,1.5),
+            p(1,3.4,0),p(1,3.4,-.4),p(4,3.4,-.4));
+        int count = 0;
+        for (int direction=0; direction<2; direction++) {
+            for (int x=-5; x<=5; x++) for (int y=-3; y<=3; y++) {
+                for (double speed : new double[]{.35,.75,1.10,1.5}) for (int seed=1; seed<=5; seed++) {
+                    landing(path,x*.1,y*.1,speed,seed);
+                    count++;
+                }
+            }
+            Collections.reverse(path);
+        }
+        System.out.println(count+" noisy two-flight walks with a narrow landing passed.");
+    }
+
     public static void main(String[] args) {
+        landingSweep();
         for(int i=0;i<=7;i++) for(int j=-2;j<=2;j++)
             for(double sign:new double[]{-1,1}) for(boolean tiny:new boolean[]{false,true})
                 staircase(sign,i*.1,j*.1,tiny);
