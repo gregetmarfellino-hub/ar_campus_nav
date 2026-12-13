@@ -50,6 +50,7 @@ import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
 import com.google.ar.core.exceptions.UnavailableSdkTooOldException
 import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
@@ -72,7 +73,22 @@ class ArCoreTrackingEngine(
         val floor: Int = 1,
         val label: String,
         val semantic: Boolean,
-    )
+    ) {
+        companion object {
+            fun decode(item: Map<String, Any?>, heightAware: Boolean): RoutePoint {
+                fun number(name: String) = (item[name] as Number).toFloat().also { require(it.isFinite()) }
+                return RoutePoint(
+                    rightMeters = number("right"),
+                    forwardMeters = number("forward"),
+                    upMeters = if (heightAware || item["up"] != null) number("up") else 0f,
+                    checkpointRelativeUp = (item["checkpoint_relative_up"] as? Number)?.toFloat(),
+                    floor = (item["floor"] as? Number)?.toInt() ?: 1,
+                    label = item["label"]?.toString() ?: "Route point",
+                    semantic = item["semantic"] as? Boolean ?: false,
+                )
+            }
+        }
+    }
 
     /** One locally recorded XYZ sample from the SAME active ARCore session. */
     data class Continuous3DTracePoint(
@@ -131,6 +147,11 @@ class ArCoreTrackingEngine(
     @Volatile private var routeScenes = emptyList<RouteScene>()
     @Volatile private var selectedScene: RouteScene? = null
     @Volatile private var requestedScene: RouteScene? = null
+    @Volatile private var findMe: FindMe? = null
+    private var findRequest: FindMe.Request? = null
+    private var findStartedAt = 0L
+    private var findNextAttempt = 0L
+    private var guideTitle: TextView? = null
     @Volatile private var navigationScanner: EntranceScanner? = null
     private var scenePhotoView: android.widget.ImageView? = null
     @Volatile private var qrPlacementLocked = false
@@ -450,6 +471,8 @@ class ArCoreTrackingEngine(
         visualAnchorLabel: String? = null,
         visualAnchorRouteOffsetDegrees: Float? = null,
         routeScenes: List<Map<String, Any?>> = emptyList(),
+        findScenes: List<Map<String, Any?>> = emptyList(),
+        findChannel: MethodChannel? = null,
         offlineReferencePng: ByteArray? = null,
         offlineReferenceWidthMeters: Float? = null,
         offlineStartOffsetX: Float? = null,
@@ -460,7 +483,10 @@ class ArCoreTrackingEngine(
         offlineStartForwardZ: Float? = null,
         offlineExtraReferenceJson: String? = null,
     ): String {
-        if (points.size < 2) return "ROUTE_TOO_SHORT"
+        val finding = findScenes.isNotEmpty()
+        if (finding && (!heightAware || !requireVerifiedOffline || findChannel == null ||
+                routeScenes.isNotEmpty() || points.isNotEmpty())) return "INVALID_FIND_ME"
+        if (!finding && points.size < 2) return "ROUTE_TOO_SHORT"
         if (points.size != expectedPointCount ||
             points.any { !it.rightMeters.isFinite() ||
                 !it.forwardMeters.isFinite() || !it.upMeters.isFinite() }) {
@@ -510,7 +536,19 @@ class ArCoreTrackingEngine(
                 "Comparisons across app restarts need fixed scene references.",
         )
 
-        val offlineReady = if (routeScenes.isNotEmpty()) {
+        val offlineReady = if (finding) {
+            clearOfflineVisualStartConfiguration()
+            val search = try {
+                FindMe(findScenes, requireNotNull(findChannel))
+            } catch (_: Exception) {
+                return "INVALID_FIND_ME_SCENES"
+            }
+            findMe = search
+            navigationScanner = search.scanner()
+            navigationOfflineEnabled = true
+            logOfflineDiagnostic("FIND_ME_STARTED", "places=${search.places.size}")
+            true
+        } else if (routeScenes.isNotEmpty()) {
             heightAware && requireVerifiedOffline && configureRouteScenes(routeScenes)
         } else configureOfflineVisualStart(
             png = offlineReferencePng,
@@ -527,7 +565,7 @@ class ArCoreTrackingEngine(
             return "OFFLINE_REFERENCE_REQUIRED"
         }
         if (offlineReady) {
-            if (routeScenes.isEmpty()) configureOfflineExtraReference(offlineExtraReferenceJson)
+            if (!finding && routeScenes.isEmpty()) configureOfflineExtraReference(offlineExtraReferenceJson)
             clearVisualAnchorConfiguration()
             navigationStartMarkerBitmap?.recycle()
             navigationStartMarkerBitmap =
@@ -2014,7 +2052,7 @@ class ArCoreTrackingEngine(
         // A pending result from before backgrounding must never verify a
         // location after resume, even when the camera is already tracking.
         placementScanner = null
-        navigationScanner?.let { navigationScanner = EntranceScanner(it.model) }
+        navigationScanner?.let { navigationScanner = it.fresh() }
         if (sessionResumed) {
             session?.pause()
             sessionResumed = false
@@ -2229,7 +2267,7 @@ class ArCoreTrackingEngine(
                 if (navigationMode) {
                     if (!navigationTrackingLost) {
                         navigationTrackingLost = true
-                        navigationScanner?.let { navigationScanner = EntranceScanner(it.model) }
+                        navigationScanner?.let { navigationScanner = it.fresh() }
                         navigationTrackingLostAtNanos = frame.timestamp
                         if (navigationOfflineEnabled) {
                             logOfflineDiagnostic(
@@ -2322,7 +2360,9 @@ class ArCoreTrackingEngine(
                     navigationCalibrationStart == null
                 ) {
                     val scanner = navigationScanner
-                    if (scanner != null) {
+                    if (scanner?.finding == true) {
+                        tryFindMe(scanner, activeSession, frame, currentPose)
+                    } else if (scanner != null) {
                         tryLockScene(scanner, activeSession, frame, currentPose)
                     } else tryLockOfflineVisualStart(
                         activeSession = activeSession,
@@ -2392,7 +2432,7 @@ class ArCoreTrackingEngine(
                         )
                     }
                     emitTrackingState("TRACKING")
-                    setNavigationArrowVisible(false)
+                    if (!navigationArrivalShown) setNavigationArrowVisible(false)
                     return
                 }
 
@@ -2837,6 +2877,7 @@ class ArCoreTrackingEngine(
         navigationScanner = EntranceScanner(scene.model)
         mainHandler.post {
             if (selectedScene !== scene || !navigationMode) return@post
+            scenePhotoView?.visibility = View.VISIBLE
             scenePhotoView?.setImageBitmap(scene.preview())
             scenePhotoView?.contentDescription = "Saved view of " + scene.label
             if (routeScenes.size > 1) {
@@ -2850,6 +2891,11 @@ class ArCoreTrackingEngine(
     }
 
     private fun clearOfflineVisualStartConfiguration() {
+        findMe = null
+        findRequest = null
+        findStartedAt = 0L
+        findNextAttempt = 0L
+        guideTitle = null
         navigationScanner = null
         selectedScene = null
         requestedScene = null
@@ -3062,7 +3108,7 @@ class ArCoreTrackingEngine(
 
     private fun copyOfflineDiagnostics() {
         val payload = buildString {
-            appendLine("AR Campus Navigation — V6 localization diagnostics")
+            appendLine("AR Campus Navigation — V25 offline scan")
             appendLine("ARCore world coordinates are session-local; do not compare")
             appendLine("raw XYZ from different app launches as absolute meters.")
             appendLine("Accepted locks: $navigationOfflineTotalAcceptedLocks")
@@ -3267,6 +3313,121 @@ class ArCoreTrackingEngine(
                     observedBaseline * 100f),
         )
         return true
+    }
+
+    // Keep one ARCore session throughout recognition and path selection.
+    // Flutter owns the route graph. The render thread alone installs the pose.
+    private fun tryFindMe(
+        scanner: EntranceScanner, activeSession: Session, frame: Frame, camera: Pose,
+    ) {
+        val search = findMe ?: return
+        val now = frame.timestamp
+        if (findStartedAt == 0L) findStartedAt = now
+        if (now < findNextAttempt || navigationArrivalShown) return
+        fun retry(message: String) {
+            findRequest = null
+            navigationScanner = scanner.fresh()
+            findNextAttempt = now + 1_500_000_000L
+            logOfflineDiagnostic("FIND_ME_RETRY", message)
+            setNavigationHud(message)
+            mainHandler.post {
+                navigationScanProgressBar?.progress = 0
+                navigationScanProgressLabel?.text = "Waiting for another view"
+            }
+        }
+        val pending = findRequest
+        if (pending != null) {
+            if (pending.scanner !== scanner) {
+                findRequest = null
+                return
+            }
+            if (now - pending.sample.time !in 0L..2_000_000_000L ||
+                vectorDistance(camera.translation, pending.sample.camera.translation) > .35f) {
+                retry("Hold still while the route opens. Look at the same view again.")
+                return
+            }
+            val answer = pending.answer ?: return
+            findRequest = null
+            if (answer.message != null) {
+                retry(answer.message)
+                return
+            }
+            val place = pending.place
+            val label = place.label + " • " + if (place.floor < 0) "B${-place.floor}" else "F${place.floor}"
+            if (answer.arrived) {
+                navigationArrivalShown = true
+                markOfflineScanLocked()
+                setNavigationArrivalUi()
+                logOfflineDiagnostic("FIND_ME_ARRIVED", label)
+                emitStatus("ARRIVED")
+                return
+            }
+            val target = answer.scenes.first()
+            navigationPoints = answer.points
+            navigationStartLabel = place.label
+            val startPose = SceneTransforms.recoverStart(pending.marker, target.startFromMarker)
+            if (!installOfflineStart(activeSession, camera, now, startPose, target)) {
+                navigationPoints = emptyList()
+                retry("Could not anchor the route yet. Hold still.")
+                return
+            }
+            routeScenes = answer.scenes
+            selectedScene = target
+            navigationScanner = EntranceScanner(target.model)
+            findMe = null
+            navigationPreviousOfflineLockPose = startPose
+            navigationOfflineTotalAcceptedLocks++
+            navigationOfflineLastAcceptedLockSummary = "$label in ${(now-findStartedAt)/1_000_000} ms"
+            logOfflineDiagnostic("FIND_ME_LOCKED", "$navigationOfflineLastAcceptedLockSummary " +
+                "points=${navigationPoints.size} confirmed=${pending.sample.count}")
+            mainHandler.post {
+                if (navigationMode && selectedScene === target) {
+                    guideTitle?.text = "$label → $navigationDestination"
+                    setNavigationAlignedUi()
+                }
+            }
+            return
+        }
+
+        val sample = try {
+            scanner.poll(frame)
+        } catch (error: Exception) {
+            Log.e("FindMe", "Scene scan failed", error)
+            retry("Could not read this view. Hold the phone steady and try another angle.")
+            return
+        } ?: return
+        if (navigationScanner !== scanner || !navigationMode || navigationAligned ||
+            findMe !== search || navigationOfflineRescanRequested) return
+        val place = search.places.getOrNull(sample.candidate)
+        if (sample.marker != null && place != null) {
+            if (vectorDistance(camera.translation, sample.camera.translation) > .35f) {
+                retry("Stop walking and look at the same view again.")
+                return
+            }
+            val request = FindMe.Request(scanner, place, sample, SceneTransforms.marker(sample.marker))
+            findRequest = request
+            setNavigationHud("Found ${place.label}. Checking the route…")
+            mainHandler.post {
+                if (navigationScanner === scanner && findMe === search) search.resolve(request)
+            }
+            return
+        }
+        val label = when {
+            sample.ambiguous -> "Multiple matches"
+            place != null -> "Checking ${place.label}"
+            else -> "Searching ${search.places.size} saved places"
+        }
+        if (now - navigationOfflineLastDiagnosticSampleNanos >= 1_000_000_000L) {
+            navigationOfflineLastDiagnosticSampleNanos = now
+            logOfflineDiagnostic("FIND_ME", "$label checked=${sample.checked} " +
+                "votes=${sample.count} latencyMs=${(now-sample.time)/1_000_000}")
+        }
+        setNavigationHud(sample.hint)
+        mainHandler.post {
+            if (navigationScanner !== scanner || navigationAligned) return@post
+            navigationScanProgressLabel?.text = label
+            navigationScanProgressBar?.progress = minOf(90, sample.count*18)
+        }
     }
 
     private fun tryLockScene(
@@ -5433,12 +5594,14 @@ class ArCoreTrackingEngine(
         )
 
         val topCard = TextView(activity).apply {
-            text = "AR GUIDE\n${navigationPoints.firstOrNull()?.label ?: "Start"} → $navigationDestination"
+            text = if (findMe != null) "FIND ME\nTo $navigationDestination"
+                else "AR GUIDE\n${navigationPoints.firstOrNull()?.label ?: "Start"} → $navigationDestination"
             setTextColor(Color.WHITE)
             textSize = 17f
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = roundedBackground(0xB8000000.toInt(), dp(18).toFloat())
         }
+        guideTitle = topCard
         overlay.addView(
             topCard,
             FrameLayout.LayoutParams(
@@ -5492,6 +5655,7 @@ class ArCoreTrackingEngine(
 
         val statusText = TextView(activity).apply {
             text = when {
+                findMe != null -> "Aim at a saved doorway or sign and slide your phone slightly."
                 navigationScanner != null -> "Match the photo. Move your phone slightly sideways."
                 navigationOfflineEnabled ->
                     "OFFLINE START SEARCH\nLook around the mapped entrance and " +
@@ -5534,10 +5698,12 @@ class ArCoreTrackingEngine(
             visibility = if (navigationOfflineEnabled) View.VISIBLE else View.GONE
         }
         navigationScanProgressCard = scanCard
-        selectedScene?.let { target ->
+        if (selectedScene != null || findMe != null) {
+            val target = selectedScene
             val photo = android.widget.ImageView(activity).apply {
-                setImageBitmap(target.preview())
-                contentDescription = "Saved view of " + target.label
+                visibility = if (target == null) View.GONE else View.VISIBLE
+                setImageBitmap(target?.preview())
+                contentDescription = target?.let { "Saved view of " + it.label }
                 scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             }
             scenePhotoView = photo
@@ -5547,7 +5713,8 @@ class ArCoreTrackingEngine(
             addSceneQrToggle(overlay, Gravity.TOP or Gravity.START, 112)
         }
         val scanLabel = TextView(activity).apply {
-            text = selectedScene?.label ?: "FINDING START • 0% best scan evidence"
+            text = if (findMe != null) "Looking for a saved place…"
+                else selectedScene?.label ?: "FINDING START • 0% best scan evidence"
             if (selectedScene != null) {
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -5591,10 +5758,10 @@ class ArCoreTrackingEngine(
         overlay.addView(
             scanCard,
             FrameLayout.LayoutParams(
-                if (selectedScene != null) dp(148) else FrameLayout.LayoutParams.MATCH_PARENT,
+                if (selectedScene != null || findMe != null) dp(148) else FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                if (selectedScene != null) {
+                if (selectedScene != null || findMe != null) {
                     gravity = Gravity.TOP or Gravity.START
                     setMargins(dp(16), dp(168), 0, 0)
                 } else {
@@ -5946,6 +6113,17 @@ class ArCoreTrackingEngine(
     }
 
     private fun emitStatus(state: String) {
+        if (state == "NAV_CLOSED" && findStartedAt != 0L) {
+            val summary = buildString {
+                appendLine("AR Campus V25 • Find Me → $navigationDestination")
+                appendLine("Verified starts: $navigationOfflineTotalAcceptedLocks, arrived: $navigationArrivalShown")
+                synchronized(navigationOfflineDiagnosticLines) {
+                    for (line in navigationOfflineDiagnosticLines) appendLine(line)
+                }
+            }
+            emit(mapOf("type" to "status", "tracking" to state, "message" to summary))
+            return
+        }
         emit(
             mapOf(
                 "type" to "status",

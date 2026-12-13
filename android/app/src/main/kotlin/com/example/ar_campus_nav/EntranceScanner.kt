@@ -18,7 +18,13 @@ import org.opencv.android.OpenCVLoader
  * thread. Discard the scanner on tracking loss so that old results cannot
  * be used in a different AR frame. Keep at most one sample in flight.
  */
-internal class EntranceScanner(val model: EntranceScene.Model? = null) {
+internal class EntranceScanner(
+    val model: EntranceScene.Model? = null,
+    private val candidates: List<EntranceScene.Model> = emptyList(),
+) {
+    fun fresh() = EntranceScanner(model, candidates)
+    val finding get() = candidates.isNotEmpty()
+
     companion object {
         private val worker = Executors.newSingleThreadExecutor()
         private val vision by lazy {
@@ -35,8 +41,12 @@ internal class EntranceScanner(val model: EntranceScene.Model? = null) {
         val marker: DoubleArray? = null,
         val bytes: ByteArray? = null,
         val preview: ByteArray? = null,
+        val candidate: Int = -1,
+        val ambiguous: Boolean = false,
+        val checked: Int = 0,
     )
 
+    private val search by lazy { vision.Search(candidates) }
     private val builder by lazy { vision.Builder() }
     private val reader by lazy { vision.Reader(requireNotNull(model)) }
     private var pending: Future<Result>? = null
@@ -49,7 +59,13 @@ internal class EntranceScanner(val model: EntranceScene.Model? = null) {
             pending = null
             val result = it.get()
             if (now - result.time in 0L..700_000_000L) return result
-            worker.execute { if (model == null) builder.reset() else reader.reset() }
+            worker.execute {
+                when {
+                    finding -> search.reset()
+                    model == null -> builder.reset()
+                    else -> reader.reset()
+                }
+            }
         }
         if (now <= last || now - last < 160_000_000L) return null
         last = now
@@ -88,11 +104,20 @@ internal class EntranceScanner(val model: EntranceScene.Model? = null) {
         }
 
         val world = SceneTransforms.worldFromCamera(pose)
-        val corners = if (model == null) previewCorners(frame) else null
+        val corners = if (model == null && !finding) previewCorners(frame) else null
         pending = worker.submit<Result> {
             val view = vision.extract(gray, w, h, f[0].toDouble(), f[1].toDouble(),
                 c[0].toDouble(), c[1].toDouble(), world, now)
-            if (model == null) {
+            if (finding) {
+                val marker = search.observe(view)
+                val hint = when {
+                    search.ambiguous() -> "Similar places. Aim at a different saved sign or corner."
+                    search.count() > 0 -> "Keep it in view. Slide your phone a few centimetres."
+                    else -> "Look at a saved doorway or sign. Include the area around it."
+                }
+                Result(now, pose, hint, search.count(), marker, candidate = search.index(),
+                    ambiguous = search.ambiguous(), checked = search.checked())
+            } else if (model == null) {
                 val capture = builder.observe(view)
                 if (capture == null) Result(now, pose, builder.hint)
                 else Result(now, pose, "Entrance checked", marker = capture.marker,

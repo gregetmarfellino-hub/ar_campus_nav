@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import '../models/nav_edge.dart';
 import '../models/route_result.dart';
 import '../models/venue.dart';
@@ -9,6 +11,7 @@ class RouteEngine {
     required Venue venue,
     required String startNodeId,
     required String destinationNodeId,
+    bool measuredOnly = false,
   }) {
     if (startNodeId == destinationNodeId) {
       final node = venue.nodeById(startNodeId);
@@ -28,43 +31,43 @@ class RouteEngine {
       throw StateError('Route start or destination does not exist.');
     }
 
-    final distances = <String, double>{
-      for (final node in venue.nodes) node.id: double.infinity,
-    };
-    final previous = <String, String?>{};
-    final unvisited = venue.nodes.map((node) => node.id).toSet();
-
-    distances[startNodeId] = 0;
-
-    while (unvisited.isNotEmpty) {
-      String? current;
-      var currentDistance = double.infinity;
-
-      for (final nodeId in unvisited) {
-        final distance = distances[nodeId] ?? double.infinity;
-        if (distance < currentDistance) {
-          currentDistance = distance;
-          current = nodeId;
-        }
+    // Build adjacency once. Rebuilding the node table for every waypoint
+    // blocked the camera handoff on long walks.
+    final neighbors = <String, List<NavEdge>>{};
+    for (final edge in venue.edges) {
+      if (!edge.accessible || (measuredOnly && !edge.measured3D)) continue;
+      final a = nodesById[edge.from], b = nodesById[edge.to];
+      if (a == null || b == null) continue;
+      if (!edge.distanceMeters.isFinite || edge.distanceMeters < 0) continue;
+      if (a.floor != b.floor) {
+        final kind = edge.transitionType;
+        if (kind != 'stairs' && kind != 'elevator') continue;
+        if (!edge.measured3D && (a.type != kind || b.type != kind)) continue;
+      } else if (edge.transitionType != null) {
+        continue;
       }
-
-      if (current == null || currentDistance == double.infinity) {
-        break;
-      }
-
-      if (current == destinationNodeId) {
-        break;
-      }
-
-      unvisited.remove(current);
-
-      for (final neighbor in _neighbors(venue, current)) {
-        if (!unvisited.contains(neighbor.nodeId)) continue;
-
-        final candidate = currentDistance + neighbor.distanceMeters;
-        if (candidate < (distances[neighbor.nodeId] ?? double.infinity)) {
-          distances[neighbor.nodeId] = candidate;
-          previous[neighbor.nodeId] = current;
+      (neighbors[edge.from] ??= []).add(edge);
+      if (edge.bidirectional) (neighbors[edge.to] ??= []).add(edge);
+    }
+    final previous = <String, String>{};
+    final via = <String, NavEdge>{};
+    final distances = <String, double>{startNodeId: 0};
+    final queue = SplayTreeMap<double, List<String>>()..[0] = [startNodeId];
+    while (queue.isNotEmpty) {
+      final distance = queue.firstKey()!;
+      final entries = queue[distance]!;
+      final current = entries.removeLast();
+      if (entries.isEmpty) queue.remove(distance);
+      if (distances[current] != distance) continue;
+      if (current == destinationNodeId) break;
+      for (final edge in neighbors[current] ?? const <NavEdge>[]) {
+        final next = edge.from == current ? edge.to : edge.from;
+        final candidate = distance + edge.distanceMeters;
+        if (candidate < (distances[next] ?? double.infinity)) {
+          distances[next] = candidate;
+          previous[next] = current;
+          via[next] = edge;
+          (queue[candidate] ??= []).add(next);
         }
       }
     }
@@ -95,7 +98,7 @@ class RouteEngine {
     for (var index = 0; index < routeIds.length - 1; index++) {
       final from = routeIds[index];
       final to = routeIds[index + 1];
-      final edge = _edgeBetween(venue.edges, from, to);
+      final edge = via[to]!;
       legs.add(
         RouteLeg(
           from: nodesById[from]!,
@@ -113,53 +116,4 @@ class RouteEngine {
       totalDistanceMeters: totalDistance,
     );
   }
-
-  Iterable<_Neighbor> _neighbors(Venue venue, String nodeId) sync* {
-    final byId = {for (final node in venue.nodes) node.id: node};
-    for (final edge in venue.edges) {
-      if (!edge.accessible) continue;
-      final a = byId[edge.from];
-      final b = byId[edge.to];
-      if (a == null || b == null) continue;
-      // An old/untyped edge between separate floor maps is not a
-      // staircase. Only explicit, matching portal types may cross floors.
-      if (a.floor != b.floor) {
-        final kind = edge.transitionType;
-        if (kind != 'stairs' && kind != 'elevator') {
-          continue;
-        }
-        if (!edge.measured3D && (a.type != kind || b.type != kind)) {
-          // Old floor layers stay strictly portal-matched. A real 3D
-          // recording, however, can change floor midway through a
-          // measured stair segment without labels at both endpoints.
-          continue;
-        }
-      } else if (edge.transitionType != null) {
-        continue;
-      }
-
-      if (edge.from == nodeId) {
-        yield _Neighbor(edge.to, edge.distanceMeters);
-      }
-
-      if (edge.bidirectional && edge.to == nodeId) {
-        yield _Neighbor(edge.from, edge.distanceMeters);
-      }
-    }
-  }
-
-  NavEdge _edgeBetween(List<NavEdge> edges, String from, String to) {
-    return edges.firstWhere((edge) {
-      if (!edge.accessible) return false;
-      if (edge.from == from && edge.to == to) return true;
-      return edge.bidirectional && edge.from == to && edge.to == from;
-    });
-  }
-}
-
-class _Neighbor {
-  const _Neighbor(this.nodeId, this.distanceMeters);
-
-  final String nodeId;
-  final double distanceMeters;
 }

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../models/mapping_session.dart';
+import '../services/floor_landing.dart';
 
 class MappingSessionMap extends StatelessWidget {
   const MappingSessionMap({
@@ -27,23 +28,48 @@ class MappingSessionMap extends StatelessWidget {
         border: Border.all(color: const Color(0x223B82F6)),
       ),
       child: CustomPaint(
-        painter: _MappingSessionPainter(session, selectedPointIndex),
+        painter: _MappingSessionPainter(session.points, session.markers, session.effectiveSegmentStarts, selectedPointIndex),
         child: const SizedBox.expand(),
       ),
     );
   }
 }
 
-class _MappingSessionPainter extends CustomPainter {
-  const _MappingSessionPainter(this.session, this.selectedPointIndex);
+/// A snapshot of just this visit to a floor. Going back downstairs starts
+/// another trail, even when the floor number was visited before.
+class LiveFloorTrail extends StatelessWidget {
+  const LiveFloorTrail({super.key, required this.points, required this.markers});
+  final List<MappingPoint> points;
+  final List<MappingMarker> markers;
 
-  final MappingSession session;
+  @override
+  Widget build(BuildContext context) {
+    final start = FloorLanding.trailStart(markers);
+    final visible = points.skip(start).toList(growable: false);
+    return RepaintBoundary(child: SizedBox(
+      height: 148,
+      width: double.infinity,
+      child: CustomPaint(painter: _MappingSessionPainter(
+        visible,
+        markers.where((m) => m.pointIndex >= start && m.type != 'floor_level').toList(),
+        const [0], null, live: true,
+      )),
+    ));
+  }
+}
+
+class _MappingSessionPainter extends CustomPainter {
+  const _MappingSessionPainter(this.points, this.markers, this.starts,
+      this.selectedPointIndex, {this.live = false});
+
+  final List<MappingPoint> points;
+  final List<MappingMarker> markers;
+  final List<int> starts;
   final int? selectedPointIndex;
+  final bool live;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final points = session.points;
-    final markers = session.markers;
 
     final gridPaint = Paint()
       ..color = const Color(0x143A4B68)
@@ -69,7 +95,7 @@ class _MappingSessionPainter extends CustomPainter {
       maxY = math.max(maxY, point.yMeters);
     }
 
-    const pad = 34.0;
+    final pad = live ? 16.0 : 34.0;
     final spanX = math.max(4.0, maxX - minX);
     final spanY = math.max(4.0, maxY - minY);
     final scale = math.min(
@@ -79,14 +105,14 @@ class _MappingSessionPainter extends CustomPainter {
 
     Offset project(double x, double y) {
       return Offset(
-        pad + (x - minX) * scale,
-        size.height - pad - (y - minY) * scale,
+        size.width / 2 + (x - (minX + maxX) / 2) * scale,
+        size.height / 2 - (y - (minY + maxY) / 2) * scale,
       );
     }
 
     final start = project(points.first.xMeters, points.first.yMeters);
     final path = Path()..moveTo(start.dx, start.dy);
-    final boundaries = session.effectiveSegmentStarts.toSet();
+    final boundaries = starts.toSet();
     for (var index = 1; index < points.length; index++) {
       final point = points[index];
       final p = project(point.xMeters, point.yMeters);
@@ -114,7 +140,7 @@ class _MappingSessionPainter extends CustomPainter {
 
     // Each section is a distinct component. Highlight its starting point
     // without drawing a phantom line to the previous section.
-    for (final index in session.effectiveSegmentStarts.skip(1)) {
+    for (final index in starts.skip(1)) {
       final point = points[index];
       canvas.drawCircle(
         project(point.xMeters, point.yMeters),
@@ -134,6 +160,10 @@ class _MappingSessionPainter extends CustomPainter {
       };
       canvas.drawCircle(p, 8, Paint()..color = color);
     }
+    if (live) {
+      canvas.drawCircle(end, 8, Paint()..color = Colors.white);
+      canvas.drawCircle(end, 5.5, Paint()..color = const Color(0xFF2979FF));
+    }
     final index = selectedPointIndex;
     if (index != null && index >= 0 && index < points.length) {
       final p = points[index];
@@ -145,7 +175,8 @@ class _MappingSessionPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _MappingSessionPainter oldDelegate) {
-    return oldDelegate.session != session ||
+    return oldDelegate.points != points || oldDelegate.markers != markers ||
+        oldDelegate.starts != starts || oldDelegate.live != live ||
         oldDelegate.selectedPointIndex != selectedPointIndex;
   }
 }

@@ -45,6 +45,9 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        val findMeChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "ar_campus_nav/find_me",
+        )
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
 
@@ -136,25 +139,9 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         call.argument<List<Map<String, Any?>>>("points") ?: emptyList()
 
                     val points = rawPoints.mapNotNull { item ->
-                        val right = (item["right"] as? Number)?.toFloat()
-                        val forward = (item["forward"] as? Number)?.toFloat()
-                        val up = (item["up"] as? Number)?.toFloat()
-                        val floor = (item["floor"] as? Number)?.toInt() ?: 1
-                        if (right == null || forward == null ||
-                            (heightAware && up == null)) {
-                            null
-                        } else {
-                            ArCoreTrackingEngine.RoutePoint(
-                                rightMeters = right,
-                                forwardMeters = forward,
-                                upMeters = up ?: 0f,
-                                checkpointRelativeUp = (item["checkpoint_relative_up"] as? Number)?.toFloat(),
-                                floor = floor,
-                                label = item["label"]?.toString() ?: "Route point",
-                                semantic = item["semantic"] as? Boolean ?: false,
-                            )
-                        }
+                        runCatching { ArCoreTrackingEngine.RoutePoint.decode(item, heightAware) }.getOrNull()
                     }
+                    val findScenes = call.argument<List<Map<String, Any?>>>("find_scenes") ?: emptyList()
 
                     result.success(
                         arEngine().startNavigation(
@@ -170,6 +157,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             visualAnchorLabel = visualAnchorLabel,
                             visualAnchorRouteOffsetDegrees =
                                 visualAnchorRouteOffsetDegrees,
+                            findScenes = findScenes,
+                            findChannel = findMeChannel,
                             routeScenes = call.argument<List<Map<String, Any?>>>("route_scenes") ?: emptyList(),
                             offlineReferencePng = offlineReferencePng,
                             offlineReferenceWidthMeters =

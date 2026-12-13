@@ -1,4 +1,5 @@
 import '../models/mapping_session.dart';
+import 'floor_landing.dart';
 
 /// Edits only semantic annotations and explicit suffixes of a measured route.
 /// Never moves a sample, fabricates a connection, or discards the source file.
@@ -83,6 +84,13 @@ class RecordingEditor3D {
           floor: floorAt(session, index), xMeters: p.xMeters,
           yMeters: p.yMeters, upMeters: p.upMeters, pointIndex: index),
     ]);
+  }
+
+  MappingSession markLanding(MappingSession session, int index, bool upstairs) {
+    _check(session);
+    final floor = FloorLanding.next(floorAt(session, index), upstairs);
+    return _replace(session, markers: FloorLanding.mark(
+        points: session.points, markers: session.markers, index: index, floor: floor));
   }
 
   MappingSession trimAfter(MappingSession session, int index) {

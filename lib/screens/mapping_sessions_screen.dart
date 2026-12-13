@@ -332,7 +332,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(
-          'Imported ${venue.name} offline. Select a checkpoint to plan a route.',
+          'Imported ${venue.name} offline. Open Home to navigate.',
         )),
       );
     } catch (error) {

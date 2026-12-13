@@ -13,6 +13,7 @@ import '../services/venue_3d_graph_service.dart';
 import '../services/section_alignment_service.dart';
 import '../widgets/mapping_session_map.dart';
 import 'recording_editor_3d_screen.dart';
+import 'find_me_screen.dart';
 
 class MappingReviewScreen extends StatefulWidget {
   const MappingReviewScreen({
@@ -87,6 +88,19 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     }
   }
 
+  Future<void> _testWalk() async {
+    if (_busy || _loading) return;
+    try {
+      final walk = const Venue3DGraphService().build(
+          template: widget.currentVenue, session: widget.session);
+      await Navigator.push<void>(context, MaterialPageRoute(
+          builder: (_) => FindMeScreen(venue: walk, testWalk: true)));
+    } on StateError catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)));
+    }
+  }
+
   Future<void> _alignAndAddSection() async {
     final current = _document;
     if (_busy || current == null || !current.isContinuous3D ||
@@ -130,7 +144,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     } catch (error) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(duration: const Duration(seconds: 8),
-          content: Text('Section not added: $error')),
+          content: Text(error is StateError ? error.message : 'Could not connect these walks. $error')),
       );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -146,15 +160,11 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     final accepted = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: const Text('Publish measured 3D campus map?'),
+            title: const Text('Use this walk as the active map?'),
             content: const Text(
-              'This replaces the ACTIVE sample/previous venue with a '
-              'connected graph built from the one real 3D route: rooms, '
-              'stairs, height, and QR location IDs. Your original recordings '
-              'remain saved. A backup of the current venue is created first. '
-              'Other independent ARCore sessions cannot be merged without '
-              'verified physical alignment. Saved visual checkpoints can '
-              'restore the camera pose when the real scene matches.',
+              'Home will use this walk and all its entrances. The current '
+              'map will be backed up and your recordings will stay saved. '
+              'Use Test this walk if you only want to try it.',
             ),
             actions: [
               TextButton(
@@ -163,7 +173,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Publish 3D campus graph'),
+                child: const Text('Use this walk'),
               ),
             ],
           ),
@@ -361,6 +371,17 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     final alreadyApplied =
         _document?.appliedSessionIds.contains(session.id) ?? false;
 
+    final hasMap = _document?.isContinuous3D == true;
+    final publishOrConnect = hasMap ? _alignAndAddSection : _publishContinuous3D;
+    final savedViews = session.markers.where((m) =>
+        m.type == 'anchor' && m.offlineSceneBase64 != null).length;
+    final matches = SectionAlignmentService.sharedJoinNames(
+        _document?.venue.destinations.map((d) => d.name) ?? const <String>[],
+        session.markers.where((m) => m.type == 'destination' ||
+            m.type == 'stairs' || m.type == 'elevator').map((m) => m.label));
+    final missingLanding = trace != null && !trace.hasLabeledTransition &&
+        trace.netHeightMeters.abs() >= 1.8;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -375,14 +396,25 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
             Text(alreadyApplied ? 'In active campus map' : 'Saved path · not yet added to map',
               style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 10),
-            if (!alreadyApplied)
+            if (missingLanding)
+              const Padding(padding: EdgeInsets.only(bottom: 10), child: Text(
+                'Height changed during this walk. If you used stairs, open Edit path '
+                'and mark the landing on a copy.', style: TextStyle(color: Color(0xFFFFC978)))),
+            if (savedViews > 0) ...[
               FilledButton.icon(
-                onPressed: _busy || _loading ? null :
-                    _document?.isContinuous3D == true ? _alignAndAddSection : _publishContinuous3D,
-                icon: Icon(_document?.isContinuous3D == true
-                    ? Icons.merge_rounded : Icons.account_tree_rounded),
-                label: Text(_document?.isContinuous3D == true
-                    ? 'Connect to campus map' : 'Use as first campus path'),
+                onPressed: _busy || _loading ? null : _testWalk,
+                icon: const Icon(Icons.my_location_rounded),
+                label: const Text('Test this walk'),
+              ),
+              Text('Find Me can search $savedViews saved ${savedViews == 1 ? "view" : "views"}. '
+                  'Your active map stays unchanged.', style: const TextStyle(fontSize: 12)),
+              const SizedBox(height: 8),
+            ],
+            if (!alreadyApplied && !_loading)
+              OutlinedButton.icon(
+                onPressed: _busy ? null : hasMap ? _publishContinuous3D : publishOrConnect,
+                icon: const Icon(Icons.map_rounded),
+                label: Text(hasMap ? 'Use this walk as active map' : 'Use as first campus path'),
               ),
             Row(children: [
               Expanded(child: OutlinedButton.icon(
@@ -396,17 +428,25 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
                 icon: const Icon(Icons.share_rounded), label: const Text('Share project'),
               )),
             ]),
-            if (_document?.isContinuous3D == true && !alreadyApplied)
+            if (!alreadyApplied)
+              const Text('Share project includes the active map and saved walks. '
+                  'To open this walk on Home, make it active first.',
+                  style: TextStyle(fontSize: 12, color: Colors.white60)),
+            if (hasMap && !alreadyApplied)
               ExpansionTile(
-                title: const Text('How to connect paths'),
+                title: const Text('Combine separate recordings'),
+                subtitle: Text('${matches.length} of 3 shared locations found'),
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: Text('The existing map and this path need at least three matching physical JOIN locations, spread over at least 3 m. Alignment is checked before saving. Cross-section routes are map-preview only.'),
-                  ),
-                  TextButton(
-                    onPressed: _busy || _loading ? null : _publishContinuous3D,
-                    child: const Text('Replace active map instead…'),
+                  const Text('Only use this to join two different walks. In Edit path, '
+                      'tag the same three physical spots on both walks as destinations '
+                      'named JOIN A, JOIN B and JOIN C. Spread them over at least 3 m. '
+                      'Entrances on a single walk need no JOIN tags. Routes across '
+                      'separate walks are for map preview only.'),
+                  if (matches.isNotEmpty) Text('Shared locations · ${matches.join(", ")}'),
+                  OutlinedButton.icon(
+                    onPressed: _busy || _loading || matches.length < 3 ? null : publishOrConnect,
+                    icon: const Icon(Icons.merge_rounded),
+                    label: const Text('Connect to campus map'),
                   ),
                 ],
               ),

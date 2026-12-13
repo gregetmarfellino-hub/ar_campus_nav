@@ -368,6 +368,88 @@ public final class EntranceScene {
         }
     }
 
+    /**
+     * One frame, many places. The cheap pass counts shared pieces of ORB
+     * descriptors. A high score only buys a geometric test, never a lock.
+     * OpenCV and the voting state stay on the scanner's single worker.
+     */
+    public final class Search {
+        private final List<Model> models;
+        private final Consensus votes = new Consensus();
+        private final BitSet words = new BitSet(8 * 65536);
+        private int current = -1;
+        private boolean ambiguous;
+        private int checked;
+
+        public Search(List<Model> models) {
+            if (models.isEmpty()) throw new IllegalArgumentException("No saved entrances");
+            this.models = new ArrayList<>(models);
+        }
+        public void reset() { current = -1; ambiguous = false; votes.reset(); }
+        public int index() { return current; }
+        public int count() { return votes.count(); }
+        public boolean ambiguous() { return ambiguous; }
+        public int checked() { return checked; }
+
+        private int word(byte[] bytes, int i, int lane) {
+            int at = i + 4 * lane;
+            return (lane << 16) | ((bytes[at] & 255) << 8) | (bytes[at + 2] & 255);
+        }
+        private double score(Model m) {
+            int matches = 0;
+            for (int i = 0; i < m.first.length; i += 32) {
+                int hits = 0;
+                for (int lane = 0; lane < 8; lane++) {
+                    if (words.get(word(m.first, i, lane)) ||
+                        words.get(word(m.second, i, lane))) hits++;
+                }
+                // Isolated word collisions are common on repetitive signs.
+                if (hits >= 2) matches += hits - 1;
+            }
+            return matches / Math.sqrt(m.size());
+        }
+        public double[] observe(View v) {
+            checked = 0;
+            ambiguous = false;
+            if (v.pixels.length < 20) { reset(); return null; }
+            int n = models.size();
+            Integer[] order = new Integer[n];
+            for (int i = 0; i < n; i++) order[i] = i;
+            if (n > 3) {
+                words.clear();
+                for (int i = 0; i < v.desc.length; i += 32)
+                    for (int lane = 0; lane < 8; lane++) words.set(word(v.desc, i, lane));
+                double[] scores = new double[n];
+                for (int i = 0; i < n; i++) scores[i] = score(models.get(i));
+                Arrays.sort(order, (a, b) -> Double.compare(scores[b], scores[a]));
+                if (scores[order[0]] == 0) { reset(); return null; }
+                // Do not break a close four-way tie by file order.
+                if (scores[order[3]] >= .85 * scores[order[0]]) {
+                    reset(); ambiguous = true; return null;
+                }
+            }
+            int candidate = -1;
+            double[] pose = null;
+            for (int i = 0; i < Math.min(3, n); i++) {
+                checked++;
+                double[] guess = estimate(models.get(order[i]), v);
+                if (guess == null) continue;
+                if (candidate != -1) {
+                    reset(); ambiguous = true; return null;
+                }
+                candidate = order[i];
+                pose = guess;
+            }
+            if (candidate < 0) {
+                votes.observe(v.time, pos(v.world), null);
+                if (votes.count() == 0) current = -1;
+                return null;
+            }
+            if (candidate != current) { votes.reset(); current = candidate; }
+            return votes.observe(v.time, pos(v.world), pose);
+        }
+    }
+
     public final class Reader {
         private final Model model;
         private final Consensus votes=new Consensus();
