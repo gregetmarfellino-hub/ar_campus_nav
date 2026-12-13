@@ -349,7 +349,7 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
     final venue = _venue;
     if (venue == null) return;
 
-    final changed = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => MappingReviewScreen(
           session: session,
@@ -358,9 +358,8 @@ class _MappingSessionsScreenState extends State<MappingSessionsScreen> {
       ),
     );
 
-    if (changed == true) {
-      await _reload();
-    }
+    // Saving an edited copy stays in Review so it can be tested immediately.
+    if (mounted) await _reload();
   }
 
 

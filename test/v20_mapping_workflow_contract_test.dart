@@ -38,7 +38,7 @@ void main() {
     expect(review, contains("'Use this walk as active map'"));
     expect(review, contains("'Test this walk'"));
     expect(review, contains('matches.length < 3'));
-    expect(review, contains('_alignAndAddSection : _publishContinuous3D'));
+    expect(review, contains('matches.length < 3 ? null : _alignAndAddSection'));
     expect(review, contains("Text('Share project')"));
   });
 }

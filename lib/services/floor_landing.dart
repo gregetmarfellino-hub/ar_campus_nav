@@ -41,8 +41,9 @@ abstract final class FloorLanding {
     }
     var end = points.length;
     for (final m in markers.where((m) => m.type == 'floor_level')) {
-      if (m.pointIndex == index)
+      if (m.pointIndex == index) {
         throw StateError('This point already has a floor label.');
+      }
       if (m.pointIndex > index && m.pointIndex < end) end = m.pointIndex;
     }
     final p = points[index];

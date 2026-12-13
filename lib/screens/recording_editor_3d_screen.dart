@@ -134,7 +134,7 @@ class _RecordingEditor3DScreenState extends State<RecordingEditor3DScreen> {
       const Venue3DGraphService().build(template: widget.venue, session: copy);
       await const MappingStorage().save(copy);
       if (!mounted) return;
-      Navigator.pop(context, true);
+      Navigator.pop(context, copy);
     } catch (error) {
       if (mounted) _error(error);
     } finally {

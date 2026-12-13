@@ -3356,6 +3356,7 @@ class ArCoreTrackingEngine(
             val label = place.label + " • " + if (place.floor < 0) "B${-place.floor}" else "F${place.floor}"
             if (answer.arrived) {
                 navigationArrivalShown = true
+                navigationOfflineTotalAcceptedLocks++
                 markOfflineScanLocked()
                 setNavigationArrivalUi()
                 logOfflineDiagnostic("FIND_ME_ARRIVED", label)
@@ -6113,7 +6114,7 @@ class ArCoreTrackingEngine(
     }
 
     private fun emitStatus(state: String) {
-        if (state == "NAV_CLOSED" && findStartedAt != 0L) {
+        if (state == "NAV_CLOSED" && (findMe != null || findStartedAt != 0L)) {
             val summary = buildString {
                 appendLine("AR Campus V25 • Find Me → $navigationDestination")
                 appendLine("Verified starts: $navigationOfflineTotalAcceptedLocks, arrived: $navigationArrivalShown")

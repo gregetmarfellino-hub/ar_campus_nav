@@ -13,7 +13,13 @@ import '../services/floor_landing.dart';
 /// Both a published project and a private test walk use this exact flow.
 /// Closing the camera never promotes the last matched place to a new GPS fix.
 class FindMeScreen extends StatefulWidget {
-  const FindMeScreen({super.key, required this.venue, this.testWalk = false});
+  const FindMeScreen({
+    super.key,
+    required this.venue,
+    this.testWalk = false,
+    this.ar = const ArPoseService(),
+  });
+  final ArPoseService ar;
   final Venue venue;
   final bool testWalk;
 
@@ -23,7 +29,7 @@ class FindMeScreen extends StatefulWidget {
 
 class _FindMeScreenState extends State<FindMeScreen> {
   static const _channel = MethodChannel('ar_campus_nav/find_me');
-  static const _ar = ArPoseService();
+  ArPoseService get _ar => widget.ar;
   late final _search = FindMe(widget.venue);
   late final _targets = _search.targets;
   late final _floors = {for (final n in widget.venue.nodes) n.id: n.floor};
@@ -49,8 +55,9 @@ class _FindMeScreenState extends State<FindMeScreen> {
       if (!mounted) return;
       final data = _search.searchData();
       _channel.setMethodCallHandler((call) async {
-        if (!mounted || !_busy || call.method != 'route')
+        if (!mounted || !_busy || call.method != 'route') {
           throw MissingPluginException();
+        }
         final args = call.arguments as Map;
         try {
           return _search.resolve(
@@ -90,8 +97,9 @@ class _FindMeScreenState extends State<FindMeScreen> {
         findScenes: data,
       );
       if (!mounted || !_busy) return;
-      if (status != 'STARTED')
+      if (status != 'STARTED') {
         _end(message: 'Could not start the camera ($status).', stop: true);
+      }
     } on FormatException catch (e) {
       _end(message: e.message);
     } catch (e) {
@@ -121,12 +129,10 @@ class _FindMeScreenState extends State<FindMeScreen> {
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: _report!));
-    if (mounted)
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Copied scan details. No photos included.'),
-        ),
-      );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Copied scan details. No photos included.')),
+    );
   }
 
   @override

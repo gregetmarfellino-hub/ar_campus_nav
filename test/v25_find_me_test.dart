@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:ar_campus_nav/models/mapping_session.dart';
 import 'package:ar_campus_nav/models/nav_edge.dart';
@@ -7,6 +7,8 @@ import 'package:ar_campus_nav/models/venue.dart';
 import 'package:ar_campus_nav/screens/find_me_screen.dart';
 import 'package:ar_campus_nav/screens/mapping_review_screen.dart';
 import 'package:ar_campus_nav/services/find_me.dart';
+import 'package:ar_campus_nav/services/ar_pose_service.dart';
+import 'package:flutter/services.dart';
 import 'package:ar_campus_nav/services/floor_landing.dart';
 import 'package:ar_campus_nav/services/recording_editor_3d.dart';
 import 'package:ar_campus_nav/services/route_engine.dart';
@@ -100,6 +102,14 @@ MappingSession walk() {
 
 Venue graph(MappingSession session) =>
     const Venue3DGraphService().build(template: template, session: session);
+
+class CameraStub extends ArPoseService {
+  final events = StreamController<ArPose>.broadcast();
+  @override
+  bool get platformSupported => true;
+  @override
+  Stream<ArPose> get poses => events.stream;
+}
 
 void main() {
   const editor = RecordingEditor3D();
@@ -272,18 +282,97 @@ void main() {
     );
   });
 
+  testWidgets('Test this walk bypasses the older active map without a write', (
+    tester,
+  ) async {
+    const native = MethodChannel('ar_campus_nav/native');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    final saved = VenueOverrideDocument(
+      venue: venue,
+      coordinateSpace: 'world_xyz_3d',
+      appliedSessionIds: const ['different_walk'],
+      updatedAt: fixed.createdAt,
+    );
+    messenger.setMockMethodCallHandler(native, (call) async {
+      calls.add(call.method);
+      return jsonEncode(saved.toJson());
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MappingReviewScreen(session: original, currentVenue: venue),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Use this walk as active map'), findsOneWidget);
+    expect(
+      find.textContaining('Height changed during this walk'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Test this walk'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved views (2)'), findsOneWidget);
+    expect(find.text('Route End - Floor 1'), findsOneWidget);
+    expect(find.text('Route End - Floor 2'), findsNothing);
+    expect(find.text('START FROM'), findsNothing);
+    expect(calls, ['loadMapping']);
+  });
+
   testWidgets(
-    'saved walk opens its own destination picker, without a chosen start',
+    'camera asks for route after recognition and returns a report on exit',
     (tester) async {
+      const native = MethodChannel('ar_campus_nav/native');
+      const codec = StandardMethodCodec();
+      final camera = CameraStub();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      Map? request;
+      messenger.setMockMethodCallHandler(native, (call) async {
+        if (call.method == 'ensureCameraPermission') return true;
+        if (call.method == 'startArNavigation') {
+          request = call.arguments as Map;
+          return 'STARTED';
+        }
+        return null;
+      });
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(native, null);
+        await camera.events.close();
+      });
       await tester.pumpWidget(
-        MaterialApp(home: FindMeScreen(venue: venue, testWalk: true)),
+        MaterialApp(
+          home: FindMeScreen(venue: venue, ar: camera),
+        ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Saved views (2)'), findsOneWidget);
-      expect(find.text('Route End - Floor 2'), findsOneWidget);
-      expect(find.text('Recorded start'), findsOneWidget);
-      expect(find.text('START FROM'), findsNothing);
-      expect(find.byType(MappingReviewScreen), findsNothing);
+      await tester.tap(find.text('Recorded start'));
+      await tester.pump();
+      expect(request!['points'], isEmpty);
+      expect(request!['find_scenes'], hasLength(2));
+      expect(request!['height_aware'], true);
+      expect(request!['require_verified_offline'], true);
+      final response = await messenger.handlePlatformMessage(
+        'ar_campus_nav/find_me',
+        codec.encodeMethodCall(
+          const MethodCall('route', {
+            'id': 'door8',
+            'right': 0.0,
+            'up': -.2,
+            'forward': 1.0,
+          }),
+        ),
+        null,
+      );
+      final result = codec.decodeEnvelope(response!) as Map;
+      expect(result['id'], 'door8');
+      expect(result['points'].first['floor'], 2);
+      expect(result['points'].last['floor'], 1);
+      camera.events.add(
+        ArPose.fromEvent({'tracking': 'NAV_CLOSED', 'message': 'test report'}),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Copy last test report'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
     },
   );
 }

@@ -35,6 +35,8 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
 
   VenueOverrideDocument? _document;
   bool _loading = true;
+  MappingSession? _edited;
+  MappingSession get _session => _edited ?? widget.session;
   bool _busy = false;
 
   @override
@@ -53,16 +55,16 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
   }
 
   Future<void> _editRecording() async {
-    final edited = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(builder: (_) => RecordingEditor3DScreen(
-        session: widget.session, venue: widget.currentVenue,
+    final edited = await Navigator.of(context).push<MappingSession>(
+      MaterialPageRoute<MappingSession>(builder: (_) => RecordingEditor3DScreen(
+        session: _session, venue: widget.currentVenue,
       )),
     );
-    if (!mounted || edited != true) return;
+    if (!mounted || edited == null) return;
+    setState(() => _edited = edited);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      content: Text('Edited copy saved. Open the newest recording to publish it.'),
+      content: Text('Edited copy saved. You can test it here.'),
     ));
-    Navigator.of(context).pop(true);
   }
 
   Future<void> _shareProject() async {
@@ -92,23 +94,24 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     if (_busy || _loading) return;
     try {
       final walk = const Venue3DGraphService().build(
-          template: widget.currentVenue, session: widget.session);
+          template: widget.currentVenue, session: _session);
       await Navigator.push<void>(context, MaterialPageRoute(
           builder: (_) => FindMeScreen(venue: walk, testWalk: true)));
     } on StateError catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      }
     }
   }
 
   Future<void> _alignAndAddSection() async {
     final current = _document;
     if (_busy || current == null || !current.isContinuous3D ||
-        current.appliedSessionIds.contains(widget.session.id)) return;
+        current.appliedSessionIds.contains(_session.id)) return;
     setState(() => _busy = true);
     try {
       final section = const Venue3DGraphService().build(
-          template: current.venue, session: widget.session);
+          template: current.venue, session: _session);
       final result = const SectionAlignmentService().align(current.venue, section);
       if (!mounted) return;
       final confirmed = await showDialog<bool>(
@@ -136,7 +139,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
       await _overrideStorage.save(VenueOverrideDocument(
         venue: result.venue,
         coordinateSpace: 'world_xyz_3d',
-        appliedSessionIds: [...current.appliedSessionIds, widget.session.id],
+        appliedSessionIds: [...current.appliedSessionIds, _session.id],
         updatedAt: DateTime.now(),
       ));
       if (!mounted) return;
@@ -152,7 +155,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
   }
 
   Future<void> _publishContinuous3D() async {
-    final session = widget.session;
+    final session = _session;
     if (!session.isContinuous3D || session.isDraft3D || _busy) return;
     final already = _document?.isContinuous3D == true &&
         _document!.appliedSessionIds.contains(session.id);
@@ -224,7 +227,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            title: Text('Replace Floor ${widget.session.floor}?'),
+            title: Text('Replace Floor ${_session.floor}?'),
             content: const Text(
               'This recording will become the active geometry for this floor. '
               'Other floors are preserved. You can restore the bundled sample '
@@ -251,13 +254,13 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     try {
       final venue = _mappingService.applySession(
         venue: widget.currentVenue,
-        session: widget.session,
+        session: _session,
       );
 
       final document = VenueOverrideDocument(
         venue: venue,
         coordinateSpace: 'world_meters',
-        appliedSessionIds: <String>[widget.session.id],
+        appliedSessionIds: <String>[_session.id],
         updatedAt: DateTime.now(),
       );
 
@@ -292,7 +295,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
       return;
     }
 
-    if (currentDocument.appliedSessionIds.contains(widget.session.id)) {
+    if (currentDocument.appliedSessionIds.contains(_session.id)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('This recording is already part of the active venue.'),
@@ -306,7 +309,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
     try {
       final venue = _mappingService.mergeSession(
         venue: currentDocument.venue,
-        session: widget.session,
+        session: _session,
       );
 
       final document = VenueOverrideDocument(
@@ -314,7 +317,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
         coordinateSpace: 'world_meters',
         appliedSessionIds: <String>[
           ...currentDocument.appliedSessionIds,
-          widget.session.id,
+          _session.id,
         ],
         updatedAt: DateTime.now(),
       );
@@ -346,7 +349,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final session = widget.session;
+    final session = _session;
     final trace = session.isContinuous3D
         ? Continuous3DTrace.analyze(
             points: session.points,
@@ -372,7 +375,6 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
         _document?.appliedSessionIds.contains(session.id) ?? false;
 
     final hasMap = _document?.isContinuous3D == true;
-    final publishOrConnect = hasMap ? _alignAndAddSection : _publishContinuous3D;
     final savedViews = session.markers.where((m) =>
         m.type == 'anchor' && m.offlineSceneBase64 != null).length;
     final matches = SectionAlignmentService.sharedJoinNames(
@@ -393,7 +395,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
           if (session.isContinuous3D && !session.isDraft3D) ...[
-            Text(alreadyApplied ? 'In active campus map' : 'Saved path · not yet added to map',
+            Text(alreadyApplied ? 'In active campus map' : _edited != null ? 'Edited copy · saved' : 'Saved path · not yet added to map',
               style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 10),
             if (missingLanding)
@@ -412,7 +414,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
             ],
             if (!alreadyApplied && !_loading)
               OutlinedButton.icon(
-                onPressed: _busy ? null : hasMap ? _publishContinuous3D : publishOrConnect,
+                onPressed: _busy ? null : _publishContinuous3D,
                 icon: const Icon(Icons.map_rounded),
                 label: Text(hasMap ? 'Use this walk as active map' : 'Use as first campus path'),
               ),
@@ -444,7 +446,7 @@ class _MappingReviewScreenState extends State<MappingReviewScreen> {
                       'separate walks are for map preview only.'),
                   if (matches.isNotEmpty) Text('Shared locations · ${matches.join(", ")}'),
                   OutlinedButton.icon(
-                    onPressed: _busy || _loading || matches.length < 3 ? null : publishOrConnect,
+                    onPressed: _busy || _loading || matches.length < 3 ? null : _alignAndAddSection,
                     icon: const Icon(Icons.merge_rounded),
                     label: const Text('Connect to campus map'),
                   ),

@@ -31,8 +31,8 @@ class RouteEngine {
       throw StateError('Route start or destination does not exist.');
     }
 
-    // Build adjacency once. Rebuilding the node table for every waypoint
-    // blocked the camera handoff on long walks.
+    // Build adjacency once so a route request during camera tracking does
+    // not rebuild the node table at each waypoint.
     final neighbors = <String, List<NavEdge>>{};
     for (final edge in venue.edges) {
       if (!edge.accessible || (measuredOnly && !edge.measured3D)) continue;

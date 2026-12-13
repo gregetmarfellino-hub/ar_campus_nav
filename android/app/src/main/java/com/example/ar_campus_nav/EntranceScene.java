@@ -4,7 +4,6 @@ import java.nio.ByteBuffer;
 import java.util.*;
 import org.opencv.calib3d.Calib3d;
 import org.opencv.core.*;
-import org.opencv.features2d.BFMatcher;
 import org.opencv.features2d.ORB;
 import org.opencv.imgproc.Imgproc;
 
@@ -17,7 +16,6 @@ import org.opencv.imgproc.Imgproc;
 public final class EntranceScene {
     private static final int MIN = 40, MAX = 384, MAGIC = 0x41525331; // ARS1
     private final ORB orb = ORB.create(1600, 1.2f, 8, 19, 0, 2, ORB.HARRIS_SCORE, 31, 10);
-    private final BFMatcher matcher = BFMatcher.create(Core.NORM_HAMMING, false);
 
     static double[] add(double[] a, double[] b) {
         return new double[]{a[0]+b[0], a[1]+b[1], a[2]+b[2]};
@@ -109,25 +107,31 @@ public final class EntranceScene {
         List<DMatch> out=new ArrayList<>();
         if (from.length<64 || to.length<64) return out;
         Mat a=new Mat(from.length/32,32,CvType.CV_8U), b=new Mat(to.length/32,32,CvType.CV_8U);
-        List<MatOfDMatch> ab=new ArrayList<>(), ba=new ArrayList<>();
+        // Read two flat result matrices per direction. Creating one native
+        // MatOfDMatch per keypoint per direction stalls the camera on larger
+        // searches and creates thousands of JNI objects on every attempt.
+        Mat distances=new Mat(), indices=new Mat();
         try {
             a.put(0,0,from); b.put(0,0,to);
-            matcher.knnMatch(a,b,ab,2); matcher.knnMatch(b,a,ba,2);
-            for (MatOfDMatch row:ab) {
-                DMatch[] m=row.toArray();
-                if (!distinct(m)) continue;
-                DMatch[] reverse=ba.get(m[0].trainIdx).toArray();
-                if (distinct(reverse) && reverse[0].trainIdx==m[0].queryIdx) out.add(m[0]);
+            int[] ab=new int[2*a.rows()], ba=new int[2*b.rows()];
+            int[] da=new int[ab.length], db=new int[ba.length];
+            Core.batchDistance(a,b,distances,CvType.CV_32S,indices,Core.NORM_HAMMING,2);
+            distances.get(0,0,da); indices.get(0,0,ab);
+            Core.batchDistance(b,a,distances,CvType.CV_32S,indices,Core.NORM_HAMMING,2);
+            distances.get(0,0,db); indices.get(0,0,ba);
+            for (int i=0;i<ab.length;i+=2) {
+                int j=ab[i]*2;
+                if (j>=0 && ba[j]==i/2 && distinct(da,i) && distinct(db,j))
+                    out.add(new DMatch(i/2,ab[i],(float)da[i]));
             }
             return out;
         } finally {
-            for (MatOfDMatch row:ab) row.release();
-            for (MatOfDMatch row:ba) row.release();
+            distances.release(); indices.release();
             a.release(); b.release();
         }
     }
-    private static boolean distinct(DMatch[] m) {
-        return m.length==2 && m[0].distance<=65 && m[0].distance<.79*m[1].distance;
+    private static boolean distinct(int[] distances, int i) {
+        return distances[i]<=65 && distances[i]<.79*distances[i+1];
     }
 
     static double[] triangulate(View a, Point p, View b, Point q) {
@@ -415,11 +419,11 @@ public final class EntranceScene {
             int n = models.size();
             Integer[] order = new Integer[n];
             for (int i = 0; i < n; i++) order[i] = i;
+            double[] scores = new double[n];
             if (n > 3) {
                 words.clear();
                 for (int i = 0; i < v.desc.length; i += 32)
                     for (int lane = 0; lane < 8; lane++) words.set(word(v.desc, i, lane));
-                double[] scores = new double[n];
                 for (int i = 0; i < n; i++) scores[i] = score(models.get(i));
                 Arrays.sort(order, (a, b) -> Double.compare(scores[b], scores[a]));
                 if (scores[order[0]] == 0) { reset(); return null; }
@@ -444,6 +448,11 @@ public final class EntranceScene {
                 votes.observe(v.time, pos(v.world), null);
                 if (votes.count() == 0) current = -1;
                 return null;
+            }
+            // A weaker geometric winner must also stand clear of the
+            // untested fourth result, even if the first place scored well.
+            if (n > 3 && scores[order[3]] >= .85 * scores[candidate]) {
+                reset(); ambiguous = true; return null;
             }
             if (candidate != current) { votes.reset(); current = candidate; }
             return votes.observe(v.time, pos(v.world), pose);
