@@ -4,6 +4,7 @@ import '../models/mapping_session.dart';
 import '../models/venue.dart';
 import '../services/mapping_storage.dart';
 import '../services/recording_editor_3d.dart';
+import '../services/floor_landing.dart';
 import '../services/venue_3d_graph_service.dart';
 import '../widgets/mapping_session_map.dart';
 
@@ -133,7 +134,7 @@ class _RecordingEditor3DScreenState extends State<RecordingEditor3DScreen> {
       const Venue3DGraphService().build(template: widget.venue, session: copy);
       await const MappingStorage().save(copy);
       if (!mounted) return;
-      Navigator.pop(context, true);
+      Navigator.pop(context, copy);
     } catch (error) {
       if (mounted) _error(error);
     } finally {
@@ -169,6 +170,17 @@ class _RecordingEditor3DScreenState extends State<RecordingEditor3DScreen> {
           const Text('Select an existing measured sample using the slider '
               'or tap a location below. The yellow ring shows the selection.'),
           const SizedBox(height: 8),
+          const Text('Missed a landing? Select the point where you arrived.'),
+          Wrap(spacing: 8, children: [
+            for (final up in [true, false])
+              OutlinedButton.icon(
+                onPressed: _busy || _index == 0 || _working.markers.any((m) =>
+                    m.pointIndex == _index && m.type == 'floor_level')
+                    ? null : () => _change(() => _editor.markLanding(_working, _index, up)),
+                icon: Icon(up ? Icons.arrow_upward : Icons.arrow_downward),
+                label: Text('Reached ${FloorLanding.name(FloorLanding.next(floor, up))}'),
+              ),
+          ]),
           FilledButton.icon(onPressed: _busy ? null : _add,
               icon: const Icon(Icons.add_location_alt),
               label: const Text('ADD DESTINATION HERE')),

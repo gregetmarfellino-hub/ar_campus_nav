@@ -273,6 +273,7 @@ class ArPoseService {
     String? visualAnchorLabel,
     double? visualAnchorRouteOffsetDegrees,
     List<Map<String, dynamic>> routeScenes = const [],
+    List<Map<String, dynamic>> findScenes = const [],
     Uint8List? offlineReferencePng,
     double? offlineReferenceWidthMeters,
     double? offlineStartOffsetX,
@@ -303,6 +304,7 @@ class ArPoseService {
               'visual_anchor_route_offset_deg':
                   visualAnchorRouteOffsetDegrees,
             if (routeScenes.isNotEmpty) 'route_scenes': routeScenes,
+            if (findScenes.isNotEmpty) 'find_scenes': findScenes,
             if (offlineReferencePng != null)
               'offline_reference_png': offlineReferencePng,
             if (offlineReferenceWidthMeters != null)
@@ -346,6 +348,11 @@ class ArPoseService {
       );
     }
 
-    return _poses.receiveBroadcastStream().map(ArPose.fromEvent);
+    return _events;
   }
+
+  // A saved-walk test can be pushed above a stopped recorder. Both widgets
+  // must share one EventChannel subscription so closing the test does not
+  // disconnect a later recording.
+  static final _events = _poses.receiveBroadcastStream().map(ArPose.fromEvent);
 }

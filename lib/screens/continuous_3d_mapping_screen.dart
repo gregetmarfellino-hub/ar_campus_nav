@@ -12,6 +12,8 @@ import '../models/mapping_session.dart';
 import '../models/venue.dart';
 import '../services/ar_pose_service.dart';
 import '../services/continuous_3d_trace.dart';
+import '../services/floor_landing.dart';
+import '../widgets/mapping_session_map.dart';
 import '../services/loop_closure_diagnostics.dart';
 import '../services/mapping_path_simplifier.dart';
 import '../services/mapping_storage.dart';
@@ -451,27 +453,18 @@ class _Continuous3DMappingScreenState
     if (!_recording || _paused || _trackingInterrupted || _points.isEmpty) {
       return;
     }
-    final next = upstairs
-        ? (_floor == -1 ? 1 : _floor + 1)
-        : (_floor == 1 ? -1 : _floor - 1);
-    if (_markers.any((m) => m.type == 'floor_level' &&
-        m.pointIndex == _points.length - 1)) {
-      setState(() => _message = 'A floor label already exists here. Walk to the next landing before marking another floor.');
+    if (_points.length < 2 || _busy || !_pose.isTracking) return;
+    final next = FloorLanding.next(_floor, upstairs);
+    if (FloorLanding.trailStart(_markers) == _points.length - 1) {
+      setState(() => _message = 'Already marked here. Walk to the next landing or undo this label.');
       return;
     }
     final last = _points.last;
+    final marked = FloorLanding.mark(points: _points, markers: _markers,
+        index: _points.length - 1, floor: next);
     setState(() {
       _floor = next;
-      _markers.add(MappingMarker(
-        id: 'v10_level_${_markers.length + 1}_$next',
-        label: 'Reached ${_floorName(next)}',
-        type: 'floor_level',
-        floor: next,
-        xMeters: last.xMeters,
-        yMeters: last.yMeters,
-        upMeters: last.upMeters,
-        pointIndex: _points.length - 1,
-      ));
+      _markers..clear()..addAll(marked);
       _message = '${_floorName(next)} noted at relative height '
           '${last.upMeters.toStringAsFixed(1)} m. '
           'Mapping continues in the SAME ARCore session.';
@@ -757,13 +750,11 @@ class _Continuous3DMappingScreenState
 
   void _undoLastFloor() {
     if (!_recording || _markers.isEmpty) return;
-    final last = _markers.last;
-    if (last.type != 'floor_level') return;
+    final restored = FloorLanding.undoLast(_markers, _startFloor);
+    final floors = restored.where((m) => m.type == 'floor_level');
     setState(() {
-      _markers.removeLast();
-      _floor = _markers.where((m) => m.type == 'floor_level').isEmpty
-          ? _startFloor
-          : _markers.last.floor;
+      _markers..clear()..addAll(restored);
+      _floor = floors.isEmpty ? _startFloor : floors.last.floor;
       _message = 'Last floor label removed. Recorded XYZ samples unchanged.';
     });
     _autoSaveDraft(force: true);
@@ -1056,6 +1047,9 @@ class _Continuous3DMappingScreenState
         : _starting ? 'Starting camera' : _finishedSession != null ? 'Saved' : 'Ready';
     final canMark = _recording && !_busy && !_paused && !_trackingInterrupted;
     final saved = _finishedSession;
+    final trailStart = FloorLanding.trailStart(_markers);
+    final rise = _points.isEmpty ? 0.0 : _points.last.upMeters - _points[trailStart].upMeters;
+    final canLabel = canMark && _pose.isTracking && _points.length > trailStart + 1;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Record path'),
@@ -1079,7 +1073,7 @@ class _Continuous3DMappingScreenState
                   enabled: canMark && (summary?.pathMeters ?? 0) >= 10,
                   child: const Text('Check drift at original start')),
                 PopupMenuItem(value: 'undoFloor',
-                  enabled: _markers.isNotEmpty && _markers.last.type == 'floor_level',
+                  enabled: trailStart > 0,
                   child: const Text('Undo last floor label')),
                 const PopupMenuItem(value: 'discard', child: Text('Discard unfinished path')),
               ],
@@ -1099,17 +1093,6 @@ class _Continuous3DMappingScreenState
                   color: _trackingInterrupted ? const Color(0xFFFFC978)
                       : _recording && !_paused ? _green : _blue,
                   fontWeight: FontWeight.w700)),
-                if (_recording)
-                  PopupMenuButton<bool>(
-                    tooltip: 'Change floor at landing',
-                    enabled: canMark,
-                    icon: const Icon(Icons.layers_rounded),
-                    onSelected: (upstairs) => _markFloor(upstairs: upstairs),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: true, child: Text('Reached upper floor')),
-                      PopupMenuItem(value: false, child: Text('Reached lower floor')),
-                    ],
-                  ),
               ]),
               const SizedBox(height: 8),
               Text('${(summary?.pathMeters ?? 0).toStringAsFixed(1)} m recorded',
@@ -1129,6 +1112,23 @@ class _Continuous3DMappingScreenState
             TextButton(onPressed: _busy ? null : _confirmDiscard,
               child: const Text('Cancel')),
           ] else if (_recording) ...[
+            Row(children: [
+              Expanded(child: Text('Reached new floor?',
+                  style: const TextStyle(fontWeight: FontWeight.bold))),
+              Text('${rise >= 0 ? '+' : ''}${rise.toStringAsFixed(1)} m',
+                  style: TextStyle(color: rise.abs() >= 1.8 ? _green : _blue)),
+            ]),
+            Row(children: [
+              for (final up in [true, false]) ...[
+                if (!up) const SizedBox(width: 8),
+                Expanded(child: OutlinedButton.icon(
+                  onPressed: canLabel ? () => _markFloor(upstairs: up) : null,
+                  icon: Icon(up ? Icons.arrow_upward : Icons.arrow_downward),
+                  label: Text(_floorName(FloorLanding.next(_floor, up))),
+                )),
+              ],
+            ]),
+            const SizedBox(height: 8),
             FilledButton.tonalIcon(
               onPressed: canMark ? _markLandmark : null,
               icon: const Icon(Icons.add_location_alt_rounded),
@@ -1163,7 +1163,7 @@ class _Continuous3DMappingScreenState
                   : 'Finish saves only the last trusted path.')
               : _paused
                 ? 'Resume only near the last point, or finish and start a separate path.'
-                : 'Use the floor menu at stair landings. Finish whenever this section is complete.',
+                : 'Mark each landing once. The full walk stays saved.',
               style: const TextStyle(color: Colors.white60, fontSize: 12)),
           ] else if (saved != null) ...[
             FilledButton.icon(onPressed: _busy ? null : _reviewFinishedPath,
@@ -1181,6 +1181,12 @@ class _Continuous3DMappingScreenState
               label: const Text('Start recording')),
           ],
           if (_busy) const LinearProgressIndicator(),
+          if (_recording) ...[
+            const SizedBox(height: 12),
+            Text('${_floorName(_floor)} trail · Blue dot is you',
+              style: const TextStyle(fontWeight: FontWeight.w600)),
+            LiveFloorTrail(points: _points, markers: _markers),
+          ],
           const SizedBox(height: 12),
           ExpansionTile(
             title: const Text('Tracking details'),
@@ -1196,11 +1202,6 @@ class _Continuous3DMappingScreenState
                 _metric('SAFETY COPY', '$_draftSavedPoints points'),
               ]),
               const SizedBox(height: 12),
-              SizedBox(height: 160, child: CustomPaint(
-                painter: _ElevationProfile(points: List.unmodifiable(_points),
-                  floorMarkers: List.unmodifiable(_markers)),
-                child: const SizedBox.expand(),
-              )),
               const Text('Loop checks report a gap, not a correction. Only check at the original physical start.',
                 style: TextStyle(color: Colors.white60, fontSize: 12)),
             ],
@@ -1229,83 +1230,4 @@ class _Continuous3DMappingScreenState
           ],
         ),
       );
-}
-
-/// A real side-elevation profile: X = accumulated 3D path length,
-/// Y = relative ARCore height. No invented stairs or per-floor offsets.
-class _ElevationProfile extends CustomPainter {
-  const _ElevationProfile({
-    required this.points,
-    required this.floorMarkers,
-  });
-
-  final List<MappingPoint> points;
-  final List<MappingMarker> floorMarkers;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const pad = 17.0;
-    final grid = Paint()
-      ..color = const Color(0x224D6E91)
-      ..strokeWidth = 1;
-    for (var i = 0; i <= 4; i++) {
-      final y = pad + i * (size.height - 2 * pad) / 4;
-      canvas.drawLine(Offset(pad, y),
-          Offset(size.width - pad, y), grid);
-    }
-    if (points.length < 2) return;
-
-    final cumulative = <double>[0];
-    var minH = points.first.upMeters;
-    var maxH = points.first.upMeters;
-    for (var i = 1; i < points.length; i++) {
-      final a = points[i - 1];
-      final b = points[i];
-      final dx = b.xMeters - a.xMeters;
-      final dy = b.yMeters - a.yMeters;
-      final dz = b.upMeters - a.upMeters;
-      cumulative.add(cumulative.last + math.sqrt(
-          dx * dx + dy * dy + dz * dz));
-      minH = math.min(minH, b.upMeters);
-      maxH = math.max(maxH, b.upMeters);
-    }
-    final spanX = math.max(1.0, cumulative.last);
-    final spanY = math.max(0.5, maxH - minH);
-    Offset project(int i) => Offset(
-      pad + cumulative[i] / spanX * (size.width - 2 * pad),
-      size.height - pad -
-          (points[i].upMeters - minH) / spanY * (size.height - 2 * pad),
-    );
-    final path = Path();
-    final start = project(0);
-    path.moveTo(start.dx, start.dy);
-    for (var i = 1; i < points.length; i++) {
-      final p = project(i);
-      path.lineTo(p.dx, p.dy);
-    }
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = const Color(0xFF66B7FF)
-        ..strokeWidth = 3
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
-    );
-    canvas.drawCircle(start, 5,
-        Paint()..color = const Color(0xFF3DDC97));
-    canvas.drawCircle(project(points.length - 1), 5,
-        Paint()..color = const Color(0xFFFFC978));
-    for (final marker in floorMarkers) {
-      if (marker.type != 'floor_level' ||
-          marker.pointIndex < 0 ||
-          marker.pointIndex >= points.length) continue;
-      final p = project(marker.pointIndex);
-      canvas.drawCircle(p, 7,
-          Paint()..color = const Color(0xFFBC9BFF));
-    }
-  }
-
-  @override
-  bool shouldRepaint(_ElevationProfile oldDelegate) => true;
 }

@@ -12,6 +12,8 @@ import '../services/venue_map_semantics.dart';
 import '../services/venue_override_storage.dart';
 import '../widgets/venue_map.dart';
 import 'anchor_qr_screen.dart';
+import 'find_me_screen.dart';
+import '../services/find_me.dart';
 import 'continuous_3d_mapping_screen.dart';
 import 'mapping_sessions_screen.dart';
 import 'qr_anchor_scanner_screen.dart';
@@ -728,6 +730,18 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
+        if (_is3DGraph && venue.anchors.any(FindMe.supported)) ...[
+          const SizedBox(height: 14),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(
+              builder: (_) => FindMeScreen(venue: venue),
+            )),
+            icon: const Icon(Icons.my_location_rounded),
+            label: const Text('Find Me'),
+          ),
+          const Text('Choose a destination and scan any saved view.',
+              textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+        ],
         const SizedBox(height: 18),
         Wrap(
           spacing: 8,
@@ -851,7 +865,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         ] else
-          const Text('Choose a saved start and destination. AR confirms your location from the saved physical scene when navigation begins.',
+          const Text('For a route preview or a specific entrance, choose a start below.',
             style: TextStyle(color: Colors.white60, fontSize: 12)),
         const SizedBox(height: 14),
         Text(

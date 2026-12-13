@@ -17,6 +17,14 @@ class SectionAlignment {
 class SectionAlignmentService {
   const SectionAlignmentService();
 
+  static Set<String> sharedJoinNames(Iterable<String> a, Iterable<String> b) {
+    Set<String> names(Iterable<String> list) => list
+        .map((n) => n.trim().toLowerCase())
+        .where((n) => n.startsWith('join ') && n.length >= 6)
+        .toSet();
+    return names(a).intersection(names(b));
+  }
+
   Map<String, NavNode> _joins(Venue venue) {
     final result = <String, NavNode>{};
     for (final d in venue.destinations) {
@@ -36,7 +44,8 @@ class SectionAlignmentService {
     final b = _joins(incoming);
     final names = a.keys.where(b.containsKey).toList()..sort();
     if (names.length < 3) {
-      throw StateError('Need at least 3 identical JOIN location names on both recordings.');
+      throw StateError('Found ${names.length} shared locations. Combining walks requires '
+          'three common spots named JOIN A, JOIN B and JOIN C. To try a single walk, use Test this walk.');
     }
     final old = names.map((n) => a[n]!).toList();
     final fresh = names.map((n) => b[n]!).toList();

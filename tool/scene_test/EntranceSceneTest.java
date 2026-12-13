@@ -91,5 +91,39 @@ public final class EntranceSceneTest {
                 i%2==0?HOME:OTHER)==null,"conflicting locations locked");
         }
         System.out.println("Blank, unrelated, stationary and conflicting evidence rejected.");
+        Model alternate=vision.build(view(0,HOME,560,other),view(.24,HOME,560,other)).model;
+        EntranceScene.Search find=vision.new Search(Arrays.asList(alternate, saved));
+        for(int i=0;i<8;i++) {
+            check(find.observe(view(.04+.012*i,OTHER,590,i%2==0?door:other))==null,
+                    "votes pooled across places");
+        }
+        find.reset();
+        for(int i=0;i<7;i++)
+            check(find.observe(view(.08,OTHER,590,door))==null,"stationary Find Me lock");
+        find.reset();
+        for(int i=0;i<6;i++)
+            check(find.observe(view(.05+.015*i,OTHER,590,texture(754)))==null,"unmapped place locked");
+        for(int slot=0;slot<2;slot++) {
+            find.reset();
+            double[] lock=null;
+            for(int i=0;i<9 && lock==null;i++)
+                lock=find.observe(view(.045+.018*i,OTHER,590,slot==0?other:door));
+            check(lock!=null && find.index()==slot,"wrong checkpoint after reversal");
+            if(slot==1) check(agrees(expected,lock,.07,2),"Find Me changed position or yaw");
+        }
+        EntranceScene.Search twins=vision.new Search(Arrays.asList(saved,Model.decode(bytes)));
+        for(int i=0;i<7;i++)
+            check(twins.observe(view(.045+.018*i,OTHER,590,door))==null,"identical floors guessed");
+        check(twins.ambiguous() && twins.count()==0, "ambiguity was hidden");
+        EntranceScene.Search many=vision.new Search(Arrays.asList(alternate,alternate,alternate,
+                alternate,alternate,alternate,alternate,alternate,saved));
+        double[] found=null;
+        for(int i=0;i<9 && found==null;i++) {
+            found=many.observe(view(.045+.018*i,OTHER,590,door));
+            check(many.checked()<=3,"unbounded geometric search");
+        }
+        check(found!=null && many.index()==8,"shortlist lost correct place");
+        check(many.observe(view(.045,OTHER,590,other))==null && many.ambiguous(),"file-order tie");
+        System.out.println("Find Me passed two starts, conflicting frames, unknown and duplicate views, and nine-place search.");
     }
 }
